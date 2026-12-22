@@ -113,7 +113,7 @@ struct MenuBarContentView: View {
             }
             GridRow {
                 metricLabel("Media Errors")
-                metricValue(controller.latestSnapshot?.mediaErrors.displayString ?? "—")
+                metricValue(controller.latestSnapshot.map { String($0.mediaErrors) } ?? "—")
             }
             GridRow {
                 metricLabel("Temp / Used / Spare")
@@ -168,7 +168,8 @@ struct MenuBarContentView: View {
 
     private var statusSummary: String {
         if controller.lastError != nil {
-            return controller.latestSnapshot == nil ? "Read Error" : "Error"
+            // The error itself is shown below, so don't let it hide a drive problem.
+            return controller.activeHealthIssue ?? (controller.latestSnapshot == nil ? "Read Error" : "Error")
         }
         guard let evaluation = controller.latestEvaluation else {
             return "Waiting for first reading…"
@@ -176,7 +177,7 @@ struct MenuBarContentView: View {
         if !evaluation.alerts.isEmpty {
             return "Alert Triggered"
         }
-        if let issue = controller.activeHealthIssue {
+        if let issue = controller.activeHealthIssue ?? controller.activeWriteIssue {
             return issue
         }
         switch evaluation.status {
@@ -200,7 +201,7 @@ struct MenuBarContentView: View {
         if let alerts = controller.latestEvaluation?.alerts, !alerts.isEmpty {
             return .orange
         }
-        if controller.activeHealthIssue != nil {
+        if controller.activeHealthIssue != nil || controller.activeWriteIssue != nil {
             return .orange
         }
         return .secondary

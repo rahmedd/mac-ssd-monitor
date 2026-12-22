@@ -47,6 +47,7 @@ nonisolated final class AppendOnlyLogger: Sendable {
     /// Keeps a tiny limit from rotating the log on every check.
     private static let minimumRotationBytes = 1024
     private static let spotlightExcludedExtension = "noindex"
+    private static let newline: UInt8 = 0x0A
 
     let directoryURL: URL
     let logFileURL: URL
@@ -60,13 +61,14 @@ nonisolated final class AppendOnlyLogger: Sendable {
 
     /// Reads only the last 4 KB of `writes.log` so memory and I/O stay constant
     /// regardless of file size. Gracefully ignores trailing partial or malformed lines.
+    /// Falls back to the rotated log, in case rotation was interrupted.
     func readLastEntry() -> LogEntry? {
-        guard let tail = readTail(of: logFileURL, maxBytes: Self.tailReadWindowBytes) else {
-            return nil
-        }
-        for line in tail.lines.reversed() {
-            if let entry = LogEntry.parseCSVLine(line) {
-                return entry
+        for url in [logFileURL, rotatedLogFileURL] {
+            guard let tail = readTail(of: url, maxBytes: Self.tailReadWindowBytes) else { continue }
+            for line in tail.lines.reversed() {
+                if let entry = LogEntry.parseCSVLine(line) {
+                    return entry
+                }
             }
         }
         return nil
@@ -74,18 +76,25 @@ nonisolated final class AppendOnlyLogger: Sendable {
 
     /// Entries from `cutoff` onwards, oldest first, plus the last one before it.
     /// Reads back only as far as needed, continuing into the rotated log.
-    func readEntries(since cutoff: TimeInterval) -> [LogEntry] {
-        let current = readEntries(in: logFileURL, since: cutoff)
+    /// Leaves out entries dated after `now` or out of order.
+    func readEntries(since cutoff: TimeInterval, now: TimeInterval = .infinity) -> [LogEntry] {
+        let current = readEntries(in: logFileURL, since: cutoff, now: now)
         if let oldest = current.first, oldest.timestamp <= cutoff {
             return current
         }
-        return readEntries(in: rotatedLogFileURL, since: cutoff) + current
+        return readEntries(in: rotatedLogFileURL, since: cutoff, now: now) + current
     }
 
-    private func readEntries(in url: URL, since cutoff: TimeInterval) -> [LogEntry] {
+    private func readEntries(in url: URL, since cutoff: TimeInterval, now: TimeInterval) -> [LogEntry] {
         var window = Self.historyReadWindowBytes
         while let tail = readTail(of: url, maxBytes: window) {
-            let entries = tail.lines.compactMap { LogEntry.parseCSVLine($0) }
+            // Skip entries logged while the clock was wrong.
+            var latest = -TimeInterval.infinity
+            let entries = tail.lines.compactMap { LogEntry.parseCSVLine($0) }.filter { entry in
+                guard entry.timestamp >= latest, entry.timestamp <= now else { return false }
+                latest = entry.timestamp
+                return true
+            }
             if let start = entries.lastIndex(where: { $0.timestamp <= cutoff }) {
                 return Array(entries[start...])
             }
@@ -139,7 +148,7 @@ nonisolated final class AppendOnlyLogger: Sendable {
 
         var slice = buffer[..<totalRead]
         // If we started mid-file, drop the potentially truncated leading line.
-        if readOffset > 0, let firstNewline = slice.firstIndex(of: 0x0A) {
+        if readOffset > 0, let firstNewline = slice.firstIndex(of: Self.newline) {
             slice = slice[slice.index(after: firstNewline)...]
         }
 
@@ -155,33 +164,37 @@ nonisolated final class AppendOnlyLogger: Sendable {
         let effectiveMaxBytes = Int64(max(Self.minimumRotationBytes, maxLogBytes))
         var st = stat()
         var currentSize: Int64 = 0
-        var fileExists = false
         var didRotate = false
 
         if stat(logFileURL.path, &st) == 0 {
-            fileExists = true
             currentSize = st.st_size
             if currentSize >= effectiveMaxBytes {
                 if rename(logFileURL.path, rotatedLogFileURL.path) != 0 {
                     throw LoggerError.posixFailure(operation: "rotate", code: errno)
                 }
                 didRotate = true
-                fileExists = false
                 currentSize = 0
             }
         } else if errno != ENOENT {
             throw LoggerError.posixFailure(operation: "stat", code: errno)
         }
 
-        let line = entry.toCSVLine() + "\n"
-        let payload = fileExists ? line : (LogEntry.csvHeader + "\n" + line)
-        let bytes = Array(payload.utf8)
-
-        let fd = open(logFileURL.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o644)
+        let fd = open(logFileURL.path, O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC, 0o644)
         guard fd >= 0 else {
             throw LoggerError.posixFailure(operation: "open", code: errno)
         }
         defer { close(fd) }
+
+        var payload = entry.toCSVLine() + "\n"
+        var lastByte: UInt8 = 0
+        if currentSize == 0 {
+            payload = LogEntry.csvHeader + "\n" + payload
+        } else if pread(fd, &lastByte, 1, currentSize - 1) != 1 || lastByte != Self.newline {
+            // An earlier write was cut short. Start a new line so that only the
+            // damaged one is lost.
+            payload = "\n" + payload
+        }
+        let bytes = Array(payload.utf8)
 
         var written = 0
         while written < bytes.count {

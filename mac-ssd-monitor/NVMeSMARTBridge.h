@@ -19,14 +19,10 @@ typedef enum NVMeReadStatus {
 typedef struct NVMeRawSMARTReading {
     char model[128];
     char serial[128];
-    uint64_t dataUnitsWrittenLow;
-    uint64_t dataUnitsWrittenHigh;
-    uint64_t mediaErrorsLow;
-    uint64_t mediaErrorsHigh;
-    uint64_t errorLogEntriesLow;
-    uint64_t errorLogEntriesHigh;
-    uint64_t powerOnHoursLow;
-    uint64_t powerOnHoursHigh;
+    uint64_t dataUnitsWritten;
+    uint64_t mediaErrors;
+    uint64_t errorLogEntries;
+    uint64_t powerOnHours;
     uint16_t temperatureKelvin;
     uint8_t criticalWarning;
     uint8_t availableSpare;

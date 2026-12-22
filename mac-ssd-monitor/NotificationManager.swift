@@ -28,7 +28,8 @@ enum NotificationPermissionState: Equatable, Sendable {
 protocol AlertDelivering: Sendable {
     func permissionState() async -> NotificationPermissionState
     func requestPermission() async -> Bool
-    func send(alert: AlertEvent) async
+    /// Returns whether the alert was delivered.
+    func send(alert: AlertEvent) async -> Bool
     func sendTestNotification() async throws
 }
 
@@ -75,10 +76,10 @@ nonisolated final class UNNotificationSender: AlertDelivering {
         }
     }
 
-    func send(alert: AlertEvent) async {
+    func send(alert: AlertEvent) async -> Bool {
         let status = await permissionState()
         guard status == .authorized || status == .provisional else {
-            return
+            return false
         }
 
         let content = UNMutableNotificationContent()
@@ -91,7 +92,12 @@ nonisolated final class UNNotificationSender: AlertDelivering {
             content: content,
             trigger: nil
         )
-        try? await center.add(request)
+        do {
+            try await center.add(request)
+            return true
+        } catch {
+            return false
+        }
     }
 
     func sendTestNotification() async throws {

@@ -42,32 +42,37 @@ struct SettingsView: View {
         Form {
             Section("Alert Thresholds") {
                 LabeledContent("Write rate (GB/hr)") {
-                    TextField(Self.placeholder(\.writeRateThresholdGBPerHour), value: $draft.writeRateThresholdGBPerHour, format: .number)
+                    TextField("", value: $draft.writeRateThresholdGBPerHour, format: .number, prompt: Text(Self.placeholder(\.writeRateThresholdGBPerHour)))
                         .focused($focusedField, equals: .writeRate)
+                        .labelsHidden()
                         .frame(width: Self.fieldWidth)
                         .multilineTextAlignment(.trailing)
                 }
                 LabeledContent("Writes per 24 hours (GB)") {
-                    TextField(Self.placeholder(\.dailyWriteThresholdGB), value: $draft.dailyWriteThresholdGB, format: .number)
+                    TextField("", value: $draft.dailyWriteThresholdGB, format: .number, prompt: Text(Self.placeholder(\.dailyWriteThresholdGB)))
                         .focused($focusedField, equals: .dailyWrites)
+                        .labelsHidden()
                         .frame(width: Self.fieldWidth)
                         .multilineTextAlignment(.trailing)
                 }
                 LabeledContent("Min interval for rate alerts (s)") {
-                    TextField(Self.placeholder(\.minRateIntervalSeconds), value: $draft.minRateIntervalSeconds, format: .number)
+                    TextField("", value: $draft.minRateIntervalSeconds, format: .number, prompt: Text(Self.placeholder(\.minRateIntervalSeconds)))
                         .focused($focusedField, equals: .minRateInterval)
+                        .labelsHidden()
                         .frame(width: Self.fieldWidth)
                         .multilineTextAlignment(.trailing)
                 }
                 LabeledContent("NVMe media errors threshold") {
-                    TextField(MonitorConfig.default.mediaErrorThreshold.formatted(), value: $draft.mediaErrorThreshold, format: .number)
+                    TextField("", value: $draft.mediaErrorThreshold, format: .number, prompt: Text(MonitorConfig.default.mediaErrorThreshold.formatted()))
                         .focused($focusedField, equals: .mediaErrors)
+                        .labelsHidden()
                         .frame(width: Self.fieldWidth)
                         .multilineTextAlignment(.trailing)
                 }
                 LabeledContent("Write rate alert cooldown (min)") {
-                    TextField(Self.placeholder(\.alertCooldownMinutes), value: $draft.alertCooldownMinutes, format: .number)
+                    TextField("", value: $draft.alertCooldownMinutes, format: .number, prompt: Text(Self.placeholder(\.alertCooldownMinutes)))
                         .focused($focusedField, equals: .cooldown)
+                        .labelsHidden()
                         .frame(width: Self.fieldWidth)
                         .multilineTextAlignment(.trailing)
                 }
@@ -79,14 +84,16 @@ struct SettingsView: View {
 
             Section("Monitoring & Log Rotation") {
                 LabeledContent("Poll interval (s)") {
-                    TextField(Self.placeholder(\.pollIntervalSeconds), value: $draft.pollIntervalSeconds, format: .number)
+                    TextField("", value: $draft.pollIntervalSeconds, format: .number, prompt: Text(Self.placeholder(\.pollIntervalSeconds)))
                         .focused($focusedField, equals: .pollInterval)
+                        .labelsHidden()
                         .frame(width: Self.fieldWidth)
                         .multilineTextAlignment(.trailing)
                 }
                 LabeledContent("Rotate log at (MB)") {
-                    TextField(Self.placeholder(\.maxLogSizeMB), value: $draft.maxLogSizeMB, format: .number)
+                    TextField("", value: $draft.maxLogSizeMB, format: .number, prompt: Text(Self.placeholder(\.maxLogSizeMB)))
                         .focused($focusedField, equals: .maxLogSize)
+                        .labelsHidden()
                         .frame(width: Self.fieldWidth)
                         .multilineTextAlignment(.trailing)
                 }
@@ -97,6 +104,17 @@ struct SettingsView: View {
                         set: { controller.setLaunchAtLogin($0) }
                     )
                 )
+                if controller.launchAtLoginNeedsApproval {
+                    LabeledContent {
+                        Button("Open Login Items…") {
+                            controller.openLoginItemsSettings()
+                        }
+                    } label: {
+                        Text("macOS needs your approval. Allow mac-ssd-monitor under Login Items in System Settings.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
 
             Section("Notifications") {
@@ -175,6 +193,10 @@ struct SettingsView: View {
         .onAppear {
             draft = controller.config
             controller.clearStatusBanner()
+            controller.refreshStatusMetadata()
+        }
+        // Pick up changes made in System Settings, such as a login item approval.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             controller.refreshStatusMetadata()
         }
     }

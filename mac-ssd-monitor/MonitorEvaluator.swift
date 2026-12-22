@@ -7,30 +7,30 @@ import Foundation
 
 nonisolated struct LogEntry: Equatable, Sendable {
     /// The log's columns, in file order. Writing, reading and the header all use
-    /// this list. Existing logs depend on it: don't reorder, add or remove cases
-    /// without raising `formatVersion` and handling older logs.
+    /// this list. Raise `formatVersion` when changing it. Older logs are not
+    /// supported; check that their lines fail to parse instead of being misread.
     enum Column: String, CaseIterable {
         case timestamp = "ts"
         case serialHash = "serial_hash"
-        case unitsHigh = "units_hi"
-        case unitsLow = "units_lo"
+        case dataUnits = "units"
         case deltaGB = "delta_gb"
         case rateGBPerHour = "rate_gb_hr"
         case elapsedSeconds = "elapsed_s"
-        case mediaErrorsHigh = "media_err_hi"
-        case mediaErrorsLow = "media_err_lo"
-        case errorLogEntriesLow = "err_log_lo"
+        case mediaErrors = "media_err"
+        case errorLogEntries = "err_log"
         case criticalWarning = "crit_warn"
         case temperatureCelsius = "temp_c"
         case availableSparePercent = "spare_pct"
         case lastRateAlert = "last_rate_alert_ts"
         case lastDailyAlert = "last_daily_alert_ts"
         case lastErrorAlert = "last_err_alert_ts"
+        case lastCriticalAlert = "last_crit_alert_ts"
+        case alertedWarningFlags = "alerted_crit_warn"
     }
 
     private static let separator = ","
     private static let commentPrefix = "#"
-    private static let formatVersion = "v1"
+    private static let formatVersion = "v2"
 
     static let csvHeader = (["\(commentPrefix) \(formatVersion)"] + Column.allCases.map(\.rawValue))
         .joined(separator: separator)
@@ -39,18 +39,32 @@ nonisolated struct LogEntry: Equatable, Sendable {
 
     let timestamp: TimeInterval
     let serialHash: String
-    let dataUnitsWritten: Counter128
+    let dataUnitsWritten: UInt64
     let deltaGB: Double?
     let rateGBPerHour: Double?
     let elapsedSeconds: TimeInterval?
-    let mediaErrors: Counter128
-    let errorLogEntriesLow: UInt64
+    let mediaErrors: UInt64
+    let errorLogEntries: UInt64
     let criticalWarning: UInt8
     let temperatureCelsius: Int?
     let availableSparePercent: UInt8
-    let lastRateAlertTimestamp: TimeInterval?
-    let lastDailyAlertTimestamp: TimeInterval?
-    let lastErrorAlertTimestamp: TimeInterval?
+    var lastRateAlertTimestamp: TimeInterval?
+    var lastDailyAlertTimestamp: TimeInterval?
+    /// Last media error alert.
+    var lastErrorAlertTimestamp: TimeInterval?
+    var lastCriticalAlertTimestamp: TimeInterval? = nil
+    /// Critical warning flags alerted since the last reminder was due.
+    var alertedWarningFlags: UInt8 = 0
+
+    /// Forgets an alert that wasn't delivered, so the next check tries again.
+    mutating func clearAlert(_ kind: AlertKind) {
+        switch kind {
+        case .writeRate: lastRateAlertTimestamp = nil
+        case .dailyWrites: lastDailyAlertTimestamp = nil
+        case .mediaErrors: lastErrorAlertTimestamp = nil
+        case .criticalWarning: lastCriticalAlertTimestamp = nil
+        }
+    }
 
     func toCSVLine() -> String {
         Column.allCases.map(csvField).joined(separator: Self.separator)
@@ -60,20 +74,20 @@ nonisolated struct LogEntry: Equatable, Sendable {
         switch column {
         case .timestamp: return formatTimestamp(timestamp)
         case .serialHash: return serialHash
-        case .unitsHigh: return String(dataUnitsWritten.high)
-        case .unitsLow: return String(dataUnitsWritten.low)
+        case .dataUnits: return String(dataUnitsWritten)
         case .deltaGB: return deltaGB.map { formatDouble($0, precision: 4) } ?? ""
         case .rateGBPerHour: return rateGBPerHour.map { formatDouble($0, precision: 3) } ?? ""
         case .elapsedSeconds: return elapsedSeconds.map { formatDouble($0, precision: 1) } ?? ""
-        case .mediaErrorsHigh: return String(mediaErrors.high)
-        case .mediaErrorsLow: return String(mediaErrors.low)
-        case .errorLogEntriesLow: return String(errorLogEntriesLow)
+        case .mediaErrors: return String(mediaErrors)
+        case .errorLogEntries: return String(errorLogEntries)
         case .criticalWarning: return String(criticalWarning)
         case .temperatureCelsius: return temperatureCelsius.map(String.init) ?? ""
         case .availableSparePercent: return String(availableSparePercent)
         case .lastRateAlert: return lastRateAlertTimestamp.map(formatTimestamp) ?? ""
         case .lastDailyAlert: return lastDailyAlertTimestamp.map(formatTimestamp) ?? ""
         case .lastErrorAlert: return lastErrorAlertTimestamp.map(formatTimestamp) ?? ""
+        case .lastCriticalAlert: return lastCriticalAlertTimestamp.map(formatTimestamp) ?? ""
+        case .alertedWarningFlags: return String(alertedWarningFlags)
         }
     }
 
@@ -93,13 +107,12 @@ nonisolated struct LogEntry: Equatable, Sendable {
         guard
             let ts = Double(field(.timestamp)), ts.isFinite,
             !field(.serialHash).isEmpty,
-            let unitsHi = UInt64(field(.unitsHigh)),
-            let unitsLo = UInt64(field(.unitsLow)),
-            let mediaHi = UInt64(field(.mediaErrorsHigh)),
-            let mediaLo = UInt64(field(.mediaErrorsLow)),
-            let errLogLo = UInt64(field(.errorLogEntriesLow)),
+            let dataUnits = UInt64(field(.dataUnits)),
+            let mediaErrors = UInt64(field(.mediaErrors)),
+            let errorLogEntries = UInt64(field(.errorLogEntries)),
             let critWarn = UInt8(field(.criticalWarning)),
-            let sparePct = UInt8(field(.availableSparePercent))
+            let sparePct = UInt8(field(.availableSparePercent)),
+            let alertedFlags = UInt8(field(.alertedWarningFlags))
         else {
             return nil
         }
@@ -111,7 +124,8 @@ nonisolated struct LogEntry: Equatable, Sendable {
             let tempC = parseOptionalInt(field(.temperatureCelsius)),
             let lastRateAlert = parseOptionalDouble(field(.lastRateAlert)),
             let lastDailyAlert = parseOptionalDouble(field(.lastDailyAlert)),
-            let lastErrAlert = parseOptionalDouble(field(.lastErrorAlert))
+            let lastErrAlert = parseOptionalDouble(field(.lastErrorAlert)),
+            let lastCritAlert = parseOptionalDouble(field(.lastCriticalAlert))
         else {
             return nil
         }
@@ -119,18 +133,20 @@ nonisolated struct LogEntry: Equatable, Sendable {
         return LogEntry(
             timestamp: ts,
             serialHash: String(field(.serialHash)),
-            dataUnitsWritten: Counter128(high: unitsHi, low: unitsLo),
+            dataUnitsWritten: dataUnits,
             deltaGB: deltaGB,
             rateGBPerHour: rateGBPerHour,
             elapsedSeconds: elapsedSeconds,
-            mediaErrors: Counter128(high: mediaHi, low: mediaLo),
-            errorLogEntriesLow: errLogLo,
+            mediaErrors: mediaErrors,
+            errorLogEntries: errorLogEntries,
             criticalWarning: critWarn,
             temperatureCelsius: tempC,
             availableSparePercent: sparePct,
             lastRateAlertTimestamp: lastRateAlert,
             lastDailyAlertTimestamp: lastDailyAlert,
-            lastErrorAlertTimestamp: lastErrAlert
+            lastErrorAlertTimestamp: lastErrAlert,
+            lastCriticalAlertTimestamp: lastCritAlert,
+            alertedWarningFlags: alertedFlags
         )
     }
 
@@ -185,6 +201,9 @@ nonisolated struct EvaluationResult: Equatable, Sendable {
     let entry: LogEntry
     let alerts: [AlertEvent]
     let rateSuppressedForShortInterval: Bool
+    /// Write rate over at least the minimum interval, which is what the rate
+    /// alert uses. `nil` if no reading is old enough yet.
+    let sustainedRateGBPerHour: Double?
     let dailyWrites: DailyWrites?
 
     /// Adds the biggest writers to the rate alert, when they are known. The daily
@@ -205,6 +224,7 @@ nonisolated struct EvaluationResult: Equatable, Sendable {
                 }
             },
             rateSuppressedForShortInterval: rateSuppressedForShortInterval,
+            sustainedRateGBPerHour: sustainedRateGBPerHour,
             dailyWrites: dailyWrites
         )
     }
@@ -223,18 +243,31 @@ nonisolated enum MonitorEvaluator {
         config: MonitorConfig
     ) -> EvaluationResult {
         let normalized = config.clamped()
-        let errorThreshold = Counter128(high: 0, low: normalized.mediaErrorThreshold)
+        let errorThreshold = normalized.mediaErrorThreshold
 
         var status: EvaluationStatus = .baseline
         var deltaGB: Double?
         var rateGBPerHour: Double?
         var elapsedSeconds: TimeInterval?
         var rateSuppressed = false
+        var sustainedRate: Double?
         var alerts: [AlertEvent] = []
 
         var nextRateAlertTS = previous?.lastRateAlertTimestamp
         var nextDailyAlertTS = previous?.lastDailyAlertTimestamp
         var nextErrorAlertTS = previous?.lastErrorAlertTimestamp
+        var nextCriticalAlertTS = previous?.lastCriticalAlertTimestamp
+
+        // Only flags missing from this set alert. It empties when a reminder is
+        // due, so lasting warnings repeat daily and flickering ones don't nag.
+        var alertedFlags = previous?.alertedWarningFlags ?? 0
+        if isCooldownExpired(
+            lastAlertTimestamp: previous?.lastCriticalAlertTimestamp,
+            now: snapshot.timestamp,
+            cooldown: healthReminderSeconds
+        ) {
+            alertedFlags = 0
+        }
 
         let errorCooldownReady = isCooldownExpired(
             lastAlertTimestamp: previous?.lastErrorAlertTimestamp,
@@ -258,7 +291,6 @@ nonisolated enum MonitorEvaluator {
 
         var hasNewMediaErrors = false
         var shouldCheckMediaThreshold = snapshot.mediaErrors > errorThreshold && errorCooldownReady
-        var criticalWarningChanged = false
 
         if let prev = previous {
             if prev.serialHash != snapshot.serialHash {
@@ -266,14 +298,14 @@ nonisolated enum MonitorEvaluator {
                 nextRateAlertTS = nil
                 nextDailyAlertTS = nil
                 nextErrorAlertTS = nil
-                criticalWarningChanged = snapshot.criticalWarning != 0
+                nextCriticalAlertTS = nil
+                alertedFlags = 0
                 shouldCheckMediaThreshold = snapshot.mediaErrors > errorThreshold
             } else {
                 let elapsed = snapshot.timestamp - prev.timestamp
                 elapsedSeconds = elapsed > 0 ? elapsed : nil
-                criticalWarningChanged = snapshot.criticalWarning != prev.criticalWarning && snapshot.criticalWarning != 0
 
-                if let mediaDelta = snapshot.mediaErrors.subtracting(prev.mediaErrors), !mediaDelta.isZero {
+                if snapshot.mediaErrors > prev.mediaErrors {
                     hasNewMediaErrors = true
                 } else if snapshot.mediaErrors < prev.mediaErrors {
                     // Counter reset on media errors; don't fabricate a delta.
@@ -287,11 +319,11 @@ nonisolated enum MonitorEvaluator {
                         snapshot: snapshot,
                         hasNewMediaErrors: hasNewMediaErrors,
                         shouldCheckMediaThreshold: shouldCheckMediaThreshold,
-                        criticalWarningChanged: criticalWarningChanged,
-                        errorCooldownReady: errorCooldownReady,
                         config: normalized,
                         alerts: &alerts,
-                        nextErrorAlertTS: &nextErrorAlertTS
+                        nextErrorAlertTS: &nextErrorAlertTS,
+                        nextCriticalAlertTS: &nextCriticalAlertTS,
+                        alertedFlags: &alertedFlags
                     )
                     return makeResult(
                         status: status,
@@ -302,8 +334,11 @@ nonisolated enum MonitorEvaluator {
                         lastRateAlertTS: nextRateAlertTS,
                         lastDailyAlertTS: nextDailyAlertTS,
                         lastErrorAlertTS: nextErrorAlertTS,
+                        lastCriticalAlertTS: nextCriticalAlertTS,
+                        alertedFlags: alertedFlags,
                         alerts: alerts,
                         rateSuppressed: false,
+                        sustainedRate: nil,
                         dailyWrites: dailyWrites
                     )
                 }
@@ -317,35 +352,43 @@ nonisolated enum MonitorEvaluator {
                     deltaGB = computedDeltaGB
                     rateGBPerHour = computedRateGBPerHour
 
-                    if normalized.writeRateThresholdGBPerHour > 0 && computedRateGBPerHour > normalized.writeRateThresholdGBPerHour {
-                        if elapsed < normalized.minRateIntervalSeconds {
-                            rateSuppressed = true
-                        } else if isCooldownExpired(
+                    // When checks are closer together than the minimum interval,
+                    // measure from an older reading instead of the last one.
+                    let start = elapsed >= normalized.minRateIntervalSeconds
+                        ? prev
+                        : newestComparableEntry(in: history, before: snapshot, minAge: normalized.minRateIntervalSeconds)
+                    let threshold = normalized.writeRateThresholdGBPerHour
+                    if let start, let written = snapshot.dataUnitsWritten.subtracting(start.dataUnitsWritten) {
+                        let period = snapshot.timestamp - start.timestamp
+                        let rate = NVMeUnits.dataUnitsToGB(written) / (period / TimeUnits.hour)
+                        sustainedRate = rate
+                        if threshold > 0, rate > threshold, isCooldownExpired(
                             lastAlertTimestamp: prev.lastRateAlertTimestamp,
                             now: snapshot.timestamp,
                             cooldown: normalized.alertCooldownSeconds
                         ) {
-                            let body = "\(formatNumber(computedRateGBPerHour, decimals: 1)) GB/hr over \(formatDuration(elapsed)) (threshold: \(formatNumber(normalized.writeRateThresholdGBPerHour, decimals: 1)) GB/hr)."
+                            let body = "\(formatNumber(rate, decimals: 1)) GB/hr over \(formatDuration(period)) (threshold: \(formatNumber(threshold, decimals: 1)) GB/hr)."
                             alerts.append(AlertEvent(kind: .writeRate, title: "SSD Write Rate Spike", body: body))
                             nextRateAlertTS = snapshot.timestamp
                         }
+                    } else if threshold > 0, computedRateGBPerHour > threshold {
+                        rateSuppressed = true
                     }
                 }
             }
         } else {
             status = .baseline
-            criticalWarningChanged = snapshot.criticalWarning != 0
         }
 
         evaluateHealthAlerts(
             snapshot: snapshot,
             hasNewMediaErrors: hasNewMediaErrors,
             shouldCheckMediaThreshold: shouldCheckMediaThreshold,
-            criticalWarningChanged: criticalWarningChanged,
-            errorCooldownReady: errorCooldownReady,
             config: normalized,
             alerts: &alerts,
-            nextErrorAlertTS: &nextErrorAlertTS
+            nextErrorAlertTS: &nextErrorAlertTS,
+            nextCriticalAlertTS: &nextCriticalAlertTS,
+            alertedFlags: &alertedFlags
         )
 
         return makeResult(
@@ -357,36 +400,54 @@ nonisolated enum MonitorEvaluator {
             lastRateAlertTS: nextRateAlertTS,
             lastDailyAlertTS: nextDailyAlertTS,
             lastErrorAlertTS: nextErrorAlertTS,
+            lastCriticalAlertTS: nextCriticalAlertTS,
+            alertedFlags: alertedFlags,
             alerts: alerts,
             rateSuppressed: rateSuppressed,
+            sustainedRate: sustainedRate,
             dailyWrites: dailyWrites
         )
+    }
+
+    /// The newest entry at least `minAge` old. Stops at a drive swap or counter
+    /// reset, because readings on either side of one can't be compared.
+    private static func newestComparableEntry(
+        in history: [LogEntry],
+        before snapshot: NVMeSnapshot,
+        minAge: TimeInterval
+    ) -> LogEntry? {
+        var laterUnits = snapshot.dataUnitsWritten
+        for entry in history.reversed() {
+            guard entry.serialHash == snapshot.serialHash, entry.dataUnitsWritten <= laterUnits else { return nil }
+            if snapshot.timestamp - entry.timestamp >= minAge { return entry }
+            laterUnits = entry.dataUnitsWritten
+        }
+        return nil
     }
 
     private static func evaluateHealthAlerts(
         snapshot: NVMeSnapshot,
         hasNewMediaErrors: Bool,
         shouldCheckMediaThreshold: Bool,
-        criticalWarningChanged: Bool,
-        errorCooldownReady: Bool,
         config: MonitorConfig,
         alerts: inout [AlertEvent],
-        nextErrorAlertTS: inout TimeInterval?
+        nextErrorAlertTS: inout TimeInterval?,
+        nextCriticalAlertTS: inout TimeInterval?,
+        alertedFlags: inout UInt8
     ) {
         if hasNewMediaErrors || shouldCheckMediaThreshold {
             let detail = hasNewMediaErrors ? "New NVMe media error detected" : "NVMe media error count exceeds threshold"
-            let body = "\(detail): total \(snapshot.mediaErrors.displayString) (threshold: \(config.mediaErrorThreshold))."
+            let body = "\(detail): total \(snapshot.mediaErrors) (threshold: \(config.mediaErrorThreshold))."
             alerts.append(AlertEvent(kind: .mediaErrors, title: "NVMe Media Error", body: body))
             nextErrorAlertTS = snapshot.timestamp
         }
 
-        if config.alertOnCriticalWarning
-            && snapshot.criticalWarning != 0
-            && (criticalWarningChanged || errorCooldownReady) {
+        if config.alertOnCriticalWarning && snapshot.criticalWarning & ~alertedFlags != 0 {
             let hex = String(format: "0x%02x", snapshot.criticalWarning)
             let body = "Built-in NVMe drive reported critical warning flags \(hex)."
             alerts.append(AlertEvent(kind: .criticalWarning, title: "NVMe Critical Warning", body: body))
-            nextErrorAlertTS = snapshot.timestamp
+            nextCriticalAlertTS = snapshot.timestamp
+            alertedFlags |= snapshot.criticalWarning
         }
     }
 
@@ -399,8 +460,11 @@ nonisolated enum MonitorEvaluator {
         lastRateAlertTS: TimeInterval?,
         lastDailyAlertTS: TimeInterval?,
         lastErrorAlertTS: TimeInterval?,
+        lastCriticalAlertTS: TimeInterval?,
+        alertedFlags: UInt8,
         alerts: [AlertEvent],
         rateSuppressed: Bool,
+        sustainedRate: Double?,
         dailyWrites: DailyWrites?
     ) -> EvaluationResult {
         let entry = LogEntry(
@@ -411,19 +475,22 @@ nonisolated enum MonitorEvaluator {
             rateGBPerHour: rateGBPerHour,
             elapsedSeconds: elapsedSeconds,
             mediaErrors: snapshot.mediaErrors,
-            errorLogEntriesLow: snapshot.errorLogEntries.low,
+            errorLogEntries: snapshot.errorLogEntries,
             criticalWarning: snapshot.criticalWarning,
             temperatureCelsius: snapshot.temperatureCelsius,
             availableSparePercent: snapshot.availableSparePercent,
             lastRateAlertTimestamp: lastRateAlertTS,
             lastDailyAlertTimestamp: lastDailyAlertTS,
-            lastErrorAlertTimestamp: lastErrorAlertTS
+            lastErrorAlertTimestamp: lastErrorAlertTS,
+            lastCriticalAlertTimestamp: lastCriticalAlertTS,
+            alertedWarningFlags: alertedFlags
         )
         return EvaluationResult(
             status: status,
             entry: entry,
             alerts: alerts,
             rateSuppressedForShortInterval: rateSuppressed,
+            sustainedRateGBPerHour: sustainedRate,
             dailyWrites: dailyWrites
         )
     }

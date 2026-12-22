@@ -215,14 +215,11 @@ NVMeReadStatus nvme_read_internal_smart(NVMeRawSMARTReading *outReading, int32_t
         CFRelease(deviceChars);
     }
 
-    outReading->dataUnitsWrittenLow = OSSwapLittleToHostInt64(smartData.DATA_UNITS_WRITTEN[0]);
-    outReading->dataUnitsWrittenHigh = OSSwapLittleToHostInt64(smartData.DATA_UNITS_WRITTEN[1]);
-    outReading->mediaErrorsLow = OSSwapLittleToHostInt64(smartData.MEDIA_ERRORS[0]);
-    outReading->mediaErrorsHigh = OSSwapLittleToHostInt64(smartData.MEDIA_ERRORS[1]);
-    outReading->errorLogEntriesLow = OSSwapLittleToHostInt64(smartData.NUM_ERROR_INFO_LOG_ENTRIES[0]);
-    outReading->errorLogEntriesHigh = OSSwapLittleToHostInt64(smartData.NUM_ERROR_INFO_LOG_ENTRIES[1]);
-    outReading->powerOnHoursLow = OSSwapLittleToHostInt64(smartData.POWER_ON_HOURS[0]);
-    outReading->powerOnHoursHigh = OSSwapLittleToHostInt64(smartData.POWER_ON_HOURS[1]);
+    // The spec's counters are 128-bit, but no real drive gets past the low half.
+    outReading->dataUnitsWritten = OSSwapLittleToHostInt64(smartData.DATA_UNITS_WRITTEN[0]);
+    outReading->mediaErrors = OSSwapLittleToHostInt64(smartData.MEDIA_ERRORS[0]);
+    outReading->errorLogEntries = OSSwapLittleToHostInt64(smartData.NUM_ERROR_INFO_LOG_ENTRIES[0]);
+    outReading->powerOnHours = OSSwapLittleToHostInt64(smartData.POWER_ON_HOURS[0]);
     outReading->temperatureKelvin = OSSwapLittleToHostInt16(smartData.TEMPERATURE);
     outReading->criticalWarning = smartData.CRITICAL_WARNING;
     outReading->availableSpare = smartData.AVAILABLE_SPARE;

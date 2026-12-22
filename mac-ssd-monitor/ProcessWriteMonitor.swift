@@ -22,8 +22,6 @@ nonisolated struct ProcessWriteSample: Equatable, Sendable {
 nonisolated protocol ProcessWriteReading: Sendable {
     /// Returns `nil` if the process list could not be read.
     func sample() -> [ProcessWriteSample]?
-    /// Wall-clock time of the last boot, if known.
-    func bootTime() -> TimeInterval?
 }
 
 /// Reads write counters through libproc. Without root, macOS only exposes
@@ -52,13 +50,6 @@ nonisolated struct LibprocWriteReader: ProcessWriteReading {
                 bytesWritten: usage.ri_diskio_byteswritten
             )
         }
-    }
-
-    func bootTime() -> TimeInterval? {
-        var boot = timeval()
-        var size = MemoryLayout<timeval>.size
-        guard sysctlbyname("kern.boottime", &boot, &size, nil, 0) == 0 else { return nil }
-        return TimeInterval(boot.tv_sec)
     }
 
     private static func name(of pid: pid_t) -> String {
@@ -136,8 +127,8 @@ actor ProcessWriteMonitor {
     private var sessionBytes: [String: UInt64] = [:]
 
     private var driveHash: String?
-    private var sessionStartUnits: Counter128?
-    private var intervalStartUnits: Counter128?
+    private var sessionStartUnits: UInt64?
+    private var intervalStartUnits: UInt64?
 
     init(reader: any ProcessWriteReading = LibprocWriteReader()) {
         self.reader = reader
@@ -161,7 +152,7 @@ actor ProcessWriteMonitor {
         lastSamples = Dictionary(samples.map { ($0.identity, $0) }, uniquingKeysWith: { _, new in new })
     }
 
-    func closeInterval(snapshot: NVMeSnapshot, previousEntry: LogEntry?) -> WriteReport {
+    func closeInterval(snapshot: NVMeSnapshot) -> WriteReport {
         sample()
         let units = snapshot.dataUnitsWritten
 
@@ -179,7 +170,7 @@ actor ProcessWriteMonitor {
             intervalBytes = [:]
             sessionBytes = [:]
             return WriteReport(
-                interval: breakdownSinceReboot(snapshot: snapshot, previousEntry: previousEntry),
+                interval: nil,
                 session: WriteBreakdown(bytesByApp: [:], diskBytes: 0)
             )
         }
@@ -193,27 +184,7 @@ actor ProcessWriteMonitor {
         return report
     }
 
-    /// After a reboot every running process started after the last logged
-    /// reading, so its whole counter belongs to that gap. Without a reboot the
-    /// gap can't be attributed, because older processes wrote before it too.
-    private func breakdownSinceReboot(snapshot: NVMeSnapshot, previousEntry: LogEntry?) -> WriteBreakdown? {
-        guard
-            let previousEntry,
-            previousEntry.serialHash == snapshot.serialHash,
-            let boot = reader.bootTime(), boot > previousEntry.timestamp,
-            let delta = snapshot.dataUnitsWritten.subtracting(previousEntry.dataUnitsWritten),
-            let lastSamples
-        else {
-            return nil
-        }
-        var bytesByApp: [String: UInt64] = [:]
-        for sample in lastSamples.values {
-            bytesByApp[sample.appName, default: 0] += sample.bytesWritten
-        }
-        return WriteBreakdown(bytesByApp: bytesByApp, diskBytes: Self.bytes(delta))
-    }
-
-    private static func bytes(_ units: Counter128) -> UInt64 {
-        UInt64(exactly: (units.doubleValue * NVMeUnits.bytesPerDataUnit).rounded()) ?? .max
+    private static func bytes(_ units: UInt64) -> UInt64 {
+        UInt64(exactly: (Double(units) * NVMeUnits.bytesPerDataUnit).rounded()) ?? .max
     }
 }

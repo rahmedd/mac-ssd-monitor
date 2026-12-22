@@ -11,48 +11,15 @@ nonisolated enum NVMeUnits {
     /// Decimal GB (10^9 bytes), matching macOS Finder, Disk Utility, and SSD TBW specs.
     static let bytesPerDecimalGB: Double = 1_000_000_000.0
 
-    static func dataUnitsToGB(_ units: Counter128) -> Double {
-        (units.doubleValue * bytesPerDataUnit) / bytesPerDecimalGB
+    static func dataUnitsToGB(_ units: UInt64) -> Double {
+        (Double(units) * bytesPerDataUnit) / bytesPerDecimalGB
     }
 }
 
-nonisolated struct Counter128: Equatable, Comparable, Sendable {
-    let high: UInt64
-    let low: UInt64
-
-    static let zero = Counter128(high: 0, low: 0)
-
-    static func < (lhs: Counter128, rhs: Counter128) -> Bool {
-        if lhs.high != rhs.high {
-            return lhs.high < rhs.high
-        }
-        return lhs.low < rhs.low
-    }
-
-    var isZero: Bool {
-        high == 0 && low == 0
-    }
-
-    /// Exact integer subtraction returning `nil` if `self < other`.
-    func subtracting(_ other: Counter128) -> Counter128? {
-        if self < other {
-            return nil
-        }
-        let (lowDiff, borrow) = low.subtractingReportingOverflow(other.low)
-        let highDiff = high - other.high - (borrow ? 1 : 0)
-        return Counter128(high: highDiff, low: lowDiff)
-    }
-
-    var doubleValue: Double {
-        // 2^64 is represented exactly in IEEE 754 Double.
-        Double(high) * 18_446_744_073_709_551_616.0 + Double(low)
-    }
-
-    var displayString: String {
-        if high == 0 {
-            return String(low)
-        }
-        return String(format: "0x%llx%016llx", high, low)
+nonisolated extension UInt64 {
+    /// `nil` if the counter went backwards, which means it was reset.
+    func subtracting(_ earlier: UInt64) -> UInt64? {
+        self >= earlier ? self - earlier : nil
     }
 }
 
@@ -64,15 +31,15 @@ nonisolated struct NVMeSnapshot: Equatable, Sendable {
     let timestamp: TimeInterval
     let model: String
     let serialHash: String
-    let dataUnitsWritten: Counter128
-    let mediaErrors: Counter128
-    let errorLogEntries: Counter128
+    let dataUnitsWritten: UInt64
+    let mediaErrors: UInt64
+    let errorLogEntries: UInt64
     let criticalWarning: UInt8
     let temperatureKelvin: UInt16
     let availableSparePercent: UInt8
     let availableSpareThresholdPercent: UInt8
     let percentageUsed: UInt8
-    let powerOnHours: Counter128
+    let powerOnHours: UInt64
 
     var temperatureCelsius: Int? {
         guard temperatureKelvin > 0 else { return nil }
@@ -140,15 +107,15 @@ nonisolated struct IOKitNVMeReader: NVMeReading {
                 timestamp: timestamp,
                 model: model.isEmpty ? NVMeSnapshot.fallbackModelName : model,
                 serialHash: NVMeSnapshot.hashSerial(serial),
-                dataUnitsWritten: Counter128(high: raw.dataUnitsWrittenHigh, low: raw.dataUnitsWrittenLow),
-                mediaErrors: Counter128(high: raw.mediaErrorsHigh, low: raw.mediaErrorsLow),
-                errorLogEntries: Counter128(high: raw.errorLogEntriesHigh, low: raw.errorLogEntriesLow),
+                dataUnitsWritten: raw.dataUnitsWritten,
+                mediaErrors: raw.mediaErrors,
+                errorLogEntries: raw.errorLogEntries,
                 criticalWarning: raw.criticalWarning,
                 temperatureKelvin: raw.temperatureKelvin,
                 availableSparePercent: raw.availableSpare,
                 availableSpareThresholdPercent: raw.availableSpareThreshold,
                 percentageUsed: raw.percentageUsed,
-                powerOnHours: Counter128(high: raw.powerOnHoursHigh, low: raw.powerOnHoursLow)
+                powerOnHours: raw.powerOnHours
             )
         case NVMeReadStatusDeviceNotFound:
             throw NVMeReaderError.deviceNotFound

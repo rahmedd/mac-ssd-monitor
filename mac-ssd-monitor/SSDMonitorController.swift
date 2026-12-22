@@ -20,6 +20,7 @@ final class SSDMonitorController {
     private(set) var logMetadata: LogStorageMetadata
     private(set) var notificationState: NotificationPermissionState = .unknown
     private(set) var launchAtLoginEnabled: Bool = false
+    private(set) var launchAtLoginNeedsApproval: Bool = false
     private(set) var isChecking: Bool = false
     private(set) var statusBannerMessage: String?
 
@@ -43,9 +44,11 @@ final class SSDMonitorController {
     private var processTimer: DispatchSourceTimer?
     private var wakeObserver: (any NSObjectProtocol)?
     private var didStart = false
+    /// The last reading, kept here too in case it couldn't be logged.
+    private var lastEntry: LogEntry?
 
     var hasActiveAlertOrError: Bool {
-        if lastError != nil || activeHealthIssue != nil {
+        if lastError != nil || activeHealthIssue != nil || activeWriteIssue != nil {
             return true
         }
         guard let eval = latestEvaluation else {
@@ -64,8 +67,25 @@ final class SSDMonitorController {
         if snapshot.criticalWarning != 0 {
             return "Critical Warning Active"
         }
-        if snapshot.mediaErrors > Counter128(high: 0, low: config.mediaErrorThreshold) {
+        if snapshot.mediaErrors > config.mediaErrorThreshold {
             return "Media Errors Above Threshold"
+        }
+        return nil
+    }
+
+    /// Writes that are still over a threshold, whether or not a notification
+    /// fired for them on this poll.
+    var activeWriteIssue: String? {
+        guard let evaluation = latestEvaluation else {
+            return nil
+        }
+        if config.writeRateThresholdGBPerHour > 0,
+            let rate = evaluation.sustainedRateGBPerHour, rate > config.writeRateThresholdGBPerHour {
+            return "Write Rate Above Threshold"
+        }
+        if config.dailyWriteThresholdGB > 0,
+            let daily = evaluation.dailyWrites, daily.gigabytes > config.dailyWriteThresholdGB {
+            return "24-Hour Writes Above Threshold"
         }
         return nil
     }
@@ -90,7 +110,7 @@ final class SSDMonitorController {
         self.nowProvider = nowProvider
         self.config = configStore.load()
         self.logMetadata = logger.metadata()
-        self.launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
+        refreshLaunchAtLogin()
     }
 
     func start() {
@@ -114,12 +134,15 @@ final class SSDMonitorController {
         UNNotificationSender.installForegroundPresentation()
         scheduleTimer()
         scheduleProcessTimer()
+        // Separate tasks: the permission prompt can stay unanswered for a long time.
+        Task {
+            await checkNow()
+        }
         Task {
             await refreshNotificationState()
             if notificationState == .notDetermined {
                 await requestNotificationPermission()
             }
-            await checkNow()
         }
     }
 
@@ -133,44 +156,49 @@ final class SSDMonitorController {
         let currentLogger = logger
         let currentProcessMonitor = processMonitor
         let currentNow = nowProvider()
+        let currentLastEntry = lastEntry
 
         do {
-            let outcome = try await Task.detached(priority: .utility) { () async throws -> (NVMeSnapshot, EvaluationResult, WriteReport, String?) in
+            let outcome = try await Task.detached(priority: .utility) { () async throws -> (NVMeSnapshot, EvaluationResult, WriteReport) in
                 let snapshot = try currentReader.read(at: currentNow)
-                let previous = currentLogger.readLastEntry()
+                let previous = currentLastEntry ?? currentLogger.readLastEntry()
                 let writeReport = await currentProcessMonitor.closeInterval(
-                    snapshot: snapshot,
-                    previousEntry: previous
+                    snapshot: snapshot
                 )
                 let evaluation = MonitorEvaluator.evaluate(
                     snapshot: snapshot,
                     previous: previous,
-                    history: currentLogger.readEntries(since: snapshot.timestamp - DailyWrites.windowSeconds),
+                    history: currentLogger.readEntries(
+                        since: snapshot.timestamp - DailyWrites.windowSeconds,
+                        now: snapshot.timestamp
+                    ),
                     config: currentConfig
                 ).namingWriters(writeReport.interval)
-                // A logging failure must never suppress health alerts: a failing
-                // drive is exactly when log writes are likely to fail too.
-                var logErrorMessage: String?
-                do {
-                    _ = try currentLogger.append(
-                        evaluation.entry,
-                        maxLogBytes: currentConfig.maxLogSizeBytes
-                    )
-                } catch {
-                    logErrorMessage = error.localizedDescription
-                }
-                return (snapshot, evaluation, writeReport, logErrorMessage)
+                return (snapshot, evaluation, writeReport)
             }.value
 
             latestSnapshot = outcome.0
             latestEvaluation = outcome.1
             writeReport = outcome.2
-            lastError = outcome.3
-            logMetadata = logger.metadata()
 
+            // Send alerts before logging: a failing drive is exactly when log
+            // writes are likely to fail too, and that must never suppress them.
+            var entry = outcome.1.entry
             for alert in outcome.1.alerts {
-                await notifier.send(alert: alert)
+                if await !notifier.send(alert: alert) {
+                    entry.clearAlert(alert.kind)
+                }
             }
+            lastEntry = entry
+            lastError = await Task.detached(priority: .utility) { [entry] () -> String? in
+                do {
+                    _ = try currentLogger.append(entry, maxLogBytes: currentConfig.maxLogSizeBytes)
+                    return nil
+                } catch {
+                    return error.localizedDescription
+                }
+            }.value
+            logMetadata = logger.metadata()
         } catch {
             lastError = error.localizedDescription
         }
@@ -188,7 +216,7 @@ final class SSDMonitorController {
 
     func refreshStatusMetadata() {
         logMetadata = logger.metadata()
-        launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
+        refreshLaunchAtLogin()
         Task {
             await refreshNotificationState()
         }
@@ -224,12 +252,25 @@ final class SSDMonitorController {
             } else {
                 try SMAppService.mainApp.unregister()
             }
-            launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
+            refreshLaunchAtLogin()
             statusBannerMessage = nil
         } catch {
-            launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
-            statusBannerMessage = "Launch at Login failed: \(error.localizedDescription)"
+            refreshLaunchAtLogin()
+            // Settings explains a missing approval next to the toggle.
+            statusBannerMessage = launchAtLoginNeedsApproval
+                ? nil
+                : "Launch at Login failed: \(error.localizedDescription)"
         }
+    }
+
+    func openLoginItemsSettings() {
+        SMAppService.openSystemSettingsLoginItems()
+    }
+
+    private func refreshLaunchAtLogin() {
+        let status = SMAppService.mainApp.status
+        launchAtLoginEnabled = status == .enabled
+        launchAtLoginNeedsApproval = status == .requiresApproval
     }
 
     func revealLogInFinder() {

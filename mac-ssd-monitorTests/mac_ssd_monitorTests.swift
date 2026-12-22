@@ -10,10 +10,10 @@ import Testing
 
 private func makeSnapshot(
     timestamp: TimeInterval,
-    unitsWritten: Counter128,
+    unitsWritten: UInt64,
     serial: String = "00d309d93c7ba02e",
-    mediaErrors: Counter128 = .zero,
-    errorLogEntries: Counter128 = .zero,
+    mediaErrors: UInt64 = 0,
+    errorLogEntries: UInt64 = 0,
     criticalWarning: UInt8 = 0,
     temperatureKelvin: UInt16 = 306,
     sparePercent: UInt8 = 100
@@ -30,7 +30,7 @@ private func makeSnapshot(
         availableSparePercent: sparePercent,
         availableSpareThresholdPercent: 99,
         percentageUsed: 1,
-        powerOnHours: Counter128(high: 0, low: 10)
+        powerOnHours: 10
     )
 }
 
@@ -72,19 +72,21 @@ private final class FakeNVMeReader: NVMeReading, @unchecked Sendable {
 
 private final class FakeNotifier: AlertDelivering, @unchecked Sendable {
     var sentAlerts: [AlertEvent] = []
+    var delivers = true
 
     func permissionState() async -> NotificationPermissionState { .authorized }
     func requestPermission() async -> Bool { true }
-    func send(alert: AlertEvent) async { sentAlerts.append(alert) }
+    func send(alert: AlertEvent) async -> Bool {
+        sentAlerts.append(alert)
+        return delivers
+    }
     func sendTestNotification() async throws {}
 }
 
 private final class FakeProcessReader: ProcessWriteReading, @unchecked Sendable {
     var samples: [ProcessWriteSample]? = []
-    var boot: TimeInterval?
 
     func sample() -> [ProcessWriteSample]? { samples }
-    func bootTime() -> TimeInterval? { boot }
 }
 
 private func proc(_ pid: Int32, _ name: String, _ bytes: UInt64, start: UInt64 = 1) -> ProcessWriteSample {
@@ -101,22 +103,14 @@ private final class FakeClock: @unchecked Sendable {
 
 struct mac_ssd_monitorTests {
 
-    @Test func counter128ExactSubtractionAcross64BitBoundary() {
-        let prev = Counter128(high: 1, low: UInt64.max - 5)
-        let curr = Counter128(high: 2, low: 4)
-        let diff = curr.subtracting(prev)
-        #expect(diff == Counter128(high: 0, low: 10))
-        #expect(prev.subtracting(curr) == nil)
-    }
-
     @Test func largeLifetimeOffsetPreservesExactSmallDelta() {
         // 100 TB baseline + 1 MB (approx 2 units = 1.024 MB)
         let baseUnits = units(forGB: 100_000)
         let deltaUnits: UInt64 = 2
-        let prevSnap = makeSnapshot(timestamp: 1_000, unitsWritten: Counter128(high: 0, low: baseUnits))
+        let prevSnap = makeSnapshot(timestamp: 1_000, unitsWritten: baseUnits)
         let prevResult = MonitorEvaluator.evaluate(snapshot: prevSnap, previous: nil, config: .default)
 
-        let currSnap = makeSnapshot(timestamp: 1_300, unitsWritten: Counter128(high: 0, low: baseUnits + deltaUnits))
+        let currSnap = makeSnapshot(timestamp: 1_300, unitsWritten: baseUnits + deltaUnits)
         let result = MonitorEvaluator.evaluate(snapshot: currSnap, previous: prevResult.entry, config: .default)
 
         #expect(result.status == .normal)
@@ -128,7 +122,7 @@ struct mac_ssd_monitorTests {
     @Test func sleepGapUsesWallClockAndAvoidsFalseRateSpike() {
         let baseUnits = units(forGB: 500)
         let prev = MonitorEvaluator.evaluate(
-            snapshot: makeSnapshot(timestamp: 10_000, unitsWritten: Counter128(high: 0, low: baseUnits)),
+            snapshot: makeSnapshot(timestamp: 10_000, unitsWritten: baseUnits),
             previous: nil,
             config: .default
         ).entry
@@ -136,7 +130,7 @@ struct mac_ssd_monitorTests {
         // 8 hours sleep elapsed, 2 GB written -> 0.25 GB/hr
         let afterSleep = makeSnapshot(
             timestamp: 10_000 + 8 * 3600,
-            unitsWritten: Counter128(high: 0, low: baseUnits + units(forGB: 2))
+            unitsWritten: baseUnits + units(forGB: 2)
         )
         var config = MonitorConfig.default
         config.writeRateThresholdGBPerHour = 10.0
@@ -150,7 +144,7 @@ struct mac_ssd_monitorTests {
     @Test func shortIntervalSuppressesRateAlert() {
         let baseUnits = units(forGB: 100)
         let prev = MonitorEvaluator.evaluate(
-            snapshot: makeSnapshot(timestamp: 20_000, unitsWritten: Counter128(high: 0, low: baseUnits)),
+            snapshot: makeSnapshot(timestamp: 20_000, unitsWritten: baseUnits),
             previous: nil,
             config: .default
         ).entry
@@ -162,7 +156,7 @@ struct mac_ssd_monitorTests {
         // Only 10 seconds elapsed with 0.5 GB written: rate = 180 GB/hr (suppressed)
         let shortSmall = makeSnapshot(
             timestamp: 20_010,
-            unitsWritten: Counter128(high: 0, low: baseUnits + units(forGB: 0.5))
+            unitsWritten: baseUnits + units(forGB: 0.5)
         )
         let smallResult = MonitorEvaluator.evaluate(snapshot: shortSmall, previous: prev, config: config)
         #expect(smallResult.rateSuppressedForShortInterval == true)
@@ -175,7 +169,7 @@ struct mac_ssd_monitorTests {
             MonitorEvaluator.evaluate(
                 snapshot: makeSnapshot(
                     timestamp: 1_000_000 + Double(hour) * 3600,
-                    unitsWritten: Counter128(high: 0, low: units(forGB: 500 + Double(hour) * gbPerHour)),
+                    unitsWritten: units(forGB: 500 + Double(hour) * gbPerHour),
                     serial: serial
                 ),
                 previous: nil,
@@ -187,7 +181,7 @@ struct mac_ssd_monitorTests {
     private func snapshot(hour: Int, gbPerHour: Double) -> NVMeSnapshot {
         makeSnapshot(
             timestamp: 1_000_000 + Double(hour) * 3600,
-            unitsWritten: Counter128(high: 0, low: units(forGB: 500 + Double(hour) * gbPerHour))
+            unitsWritten: units(forGB: 500 + Double(hour) * gbPerHour)
         )
     }
 
@@ -222,7 +216,7 @@ struct mac_ssd_monitorTests {
         let before = history(hours: 1, gbPerHour: 0)
         let after = makeSnapshot(
             timestamp: 1_000_000 + 72 * 3600,
-            unitsWritten: Counter128(high: 0, low: units(forGB: 800))
+            unitsWritten: units(forGB: 800)
         )
         let result = MonitorEvaluator.evaluate(snapshot: after, previous: before.last, history: before, config: .default)
         #expect(abs((result.dailyWrites?.gigabytes ?? 0) - 100) < 0.01)
@@ -282,7 +276,7 @@ struct mac_ssd_monitorTests {
 
         let reader = FakeNVMeReader(snapshot: makeSnapshot(
             timestamp: 1000,
-            unitsWritten: Counter128(high: 0, low: 100),
+            unitsWritten: 100,
             criticalWarning: 0x04
         ))
         let notifier = FakeNotifier()
@@ -307,14 +301,14 @@ struct mac_ssd_monitorTests {
         config.dailyWriteThresholdGB = 1
 
         let prev = MonitorEvaluator.evaluate(
-            snapshot: makeSnapshot(timestamp: 30_000, unitsWritten: Counter128(high: 0, low: units(forGB: 1000))),
+            snapshot: makeSnapshot(timestamp: 30_000, unitsWritten: units(forGB: 1000)),
             previous: nil,
             config: config
         ).entry
 
         // Counter reset
         let reset = MonitorEvaluator.evaluate(
-            snapshot: makeSnapshot(timestamp: 30_300, unitsWritten: Counter128(high: 0, low: units(forGB: 50))),
+            snapshot: makeSnapshot(timestamp: 30_300, unitsWritten: units(forGB: 50)),
             previous: prev,
             config: config
         )
@@ -330,8 +324,8 @@ struct mac_ssd_monitorTests {
             deltaGB: nil,
             rateGBPerHour: nil,
             elapsedSeconds: nil,
-            mediaErrors: .zero,
-            errorLogEntriesLow: 0,
+            mediaErrors: 0,
+            errorLogEntries: 0,
             criticalWarning: 0,
             temperatureCelsius: 33,
             availableSparePercent: 100,
@@ -340,7 +334,7 @@ struct mac_ssd_monitorTests {
             lastErrorAlertTimestamp: 29_900
         )
         let swapped = MonitorEvaluator.evaluate(
-            snapshot: makeSnapshot(timestamp: 30_300, unitsWritten: Counter128(high: 0, low: 50), serial: "different-drive"),
+            snapshot: makeSnapshot(timestamp: 30_300, unitsWritten: 50, serial: "different-drive"),
             previous: priorWithAlert,
             config: config
         )
@@ -351,7 +345,7 @@ struct mac_ssd_monitorTests {
 
         // Backward clock jump
         let skew = MonitorEvaluator.evaluate(
-            snapshot: makeSnapshot(timestamp: 29_990, unitsWritten: Counter128(high: 0, low: units(forGB: 1010))),
+            snapshot: makeSnapshot(timestamp: 29_990, unitsWritten: units(forGB: 1010)),
             previous: prev,
             config: config
         )
@@ -367,13 +361,13 @@ struct mac_ssd_monitorTests {
         let baseUnits = units(forGB: 100)
         // First media error arrives -> immediate alert
         let baseline = MonitorEvaluator.evaluate(
-            snapshot: makeSnapshot(timestamp: 1000, unitsWritten: Counter128(high: 0, low: baseUnits), mediaErrors: .zero),
+            snapshot: makeSnapshot(timestamp: 1000, unitsWritten: baseUnits, mediaErrors: 0),
             previous: nil,
             config: config
         ).entry
 
         let firstErr = MonitorEvaluator.evaluate(
-            snapshot: makeSnapshot(timestamp: 1300, unitsWritten: Counter128(high: 0, low: baseUnits), mediaErrors: Counter128(high: 0, low: 1)),
+            snapshot: makeSnapshot(timestamp: 1300, unitsWritten: baseUnits, mediaErrors: 1),
             previous: baseline,
             config: config
         )
@@ -385,7 +379,7 @@ struct mac_ssd_monitorTests {
 
         // Same count 5 min later -> suppressed by cooldown
         let repeatErr = MonitorEvaluator.evaluate(
-            snapshot: makeSnapshot(timestamp: 1600, unitsWritten: Counter128(high: 0, low: baseUnits), mediaErrors: Counter128(high: 0, low: 1)),
+            snapshot: makeSnapshot(timestamp: 1600, unitsWritten: baseUnits, mediaErrors: 1),
             previous: reparsed,
             config: config
         )
@@ -393,7 +387,7 @@ struct mac_ssd_monitorTests {
 
         // New error increment inside cooldown -> alerts immediately
         let incremented = MonitorEvaluator.evaluate(
-            snapshot: makeSnapshot(timestamp: 1900, unitsWritten: Counter128(high: 0, low: baseUnits), mediaErrors: Counter128(high: 0, low: 2)),
+            snapshot: makeSnapshot(timestamp: 1900, unitsWritten: baseUnits, mediaErrors: 2),
             previous: repeatErr.entry,
             config: config
         )
@@ -401,7 +395,7 @@ struct mac_ssd_monitorTests {
 
         // Same count hours later -> still quiet, so old errors don't nag
         let hoursLater = MonitorEvaluator.evaluate(
-            snapshot: makeSnapshot(timestamp: 1900 + 6 * 3600, unitsWritten: Counter128(high: 0, low: baseUnits), mediaErrors: Counter128(high: 0, low: 2)),
+            snapshot: makeSnapshot(timestamp: 1900 + 6 * 3600, unitsWritten: baseUnits, mediaErrors: 2),
             previous: incremented.entry,
             config: config
         )
@@ -409,7 +403,7 @@ struct mac_ssd_monitorTests {
 
         // Same count a day later -> one reminder
         let afterCooldown = MonitorEvaluator.evaluate(
-            snapshot: makeSnapshot(timestamp: 1900 + MonitorEvaluator.healthReminderSeconds, unitsWritten: Counter128(high: 0, low: baseUnits), mediaErrors: Counter128(high: 0, low: 2)),
+            snapshot: makeSnapshot(timestamp: 1900 + MonitorEvaluator.healthReminderSeconds, unitsWritten: baseUnits, mediaErrors: 2),
             previous: incremented.entry,
             config: config
         )
@@ -419,7 +413,7 @@ struct mac_ssd_monitorTests {
     @Test func criticalWarningHonorsConfigToggle() {
         var config = MonitorConfig.default
         config.alertOnCriticalWarning = false
-        let snap = makeSnapshot(timestamp: 5000, unitsWritten: Counter128(high: 0, low: 100), criticalWarning: 0x04)
+        let snap = makeSnapshot(timestamp: 5000, unitsWritten: 100, criticalWarning: 0x04)
 
         let disabled = MonitorEvaluator.evaluate(snapshot: snap, previous: nil, config: config)
         #expect(disabled.alerts.isEmpty)
@@ -435,7 +429,7 @@ struct mac_ssd_monitorTests {
 
         let logger = AppendOnlyLogger(directoryURL: dir)
         let entry1 = MonitorEvaluator.evaluate(
-            snapshot: makeSnapshot(timestamp: 100, unitsWritten: Counter128(high: 0, low: 1000)),
+            snapshot: makeSnapshot(timestamp: 100, unitsWritten: 1000),
             previous: nil,
             config: .default
         ).entry
@@ -447,7 +441,7 @@ struct mac_ssd_monitorTests {
         let bytes1 = try Data(contentsOf: logger.logFileURL)
 
         let entry2 = MonitorEvaluator.evaluate(
-            snapshot: makeSnapshot(timestamp: 400, unitsWritten: Counter128(high: 0, low: 2000)),
+            snapshot: makeSnapshot(timestamp: 400, unitsWritten: 2000),
             previous: entry1,
             config: .default
         ).entry
@@ -482,12 +476,12 @@ struct mac_ssd_monitorTests {
             let entry = LogEntry(
                 timestamp: Double(10_000 + i * 300),
                 serialHash: "0123456789abcdef",
-                dataUnitsWritten: Counter128(high: 0, low: UInt64(100_000 + i * 100)),
+                dataUnitsWritten: UInt64(100_000 + i * 100),
                 deltaGB: 0.0512,
                 rateGBPerHour: 0.614,
                 elapsedSeconds: 300,
-                mediaErrors: .zero,
-                errorLogEntriesLow: 0,
+                mediaErrors: 0,
+                errorLogEntries: 0,
                 criticalWarning: 0,
                 temperatureCelsius: 33,
                 availableSparePercent: 100,
@@ -519,7 +513,7 @@ struct mac_ssd_monitorTests {
         var didRotate = false
         var prev: LogEntry?
         for i in 0..<30 {
-            let snap = makeSnapshot(timestamp: Double(1000 + i * 300), unitsWritten: Counter128(high: 0, low: UInt64(10_000 + i * 50)))
+            let snap = makeSnapshot(timestamp: Double(1000 + i * 300), unitsWritten: UInt64(10_000 + i * 50))
             let eval = MonitorEvaluator.evaluate(snapshot: snap, previous: prev, config: .default)
             let res = try logger.append(eval.entry, maxLogBytes: smallLimit)
             if res.didRotate { didRotate = true }
@@ -545,7 +539,7 @@ struct mac_ssd_monitorTests {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let configStore = ConfigStore(suiteName: suiteName)
-        let reader = FakeNVMeReader(snapshot: makeSnapshot(timestamp: 1000, unitsWritten: Counter128(high: 0, low: units(forGB: 100))))
+        let reader = FakeNVMeReader(snapshot: makeSnapshot(timestamp: 1000, unitsWritten: units(forGB: 100)))
         let notifier = FakeNotifier()
         let logger = AppendOnlyLogger(directoryURL: dir)
         let clock = FakeClock(1000)
@@ -566,7 +560,7 @@ struct mac_ssd_monitorTests {
 
         // Second poll 5 min later with 10 GB written -> 120 GB/hr -> rate alert
         clock.now = 1300
-        reader.nextSnapshot = makeSnapshot(timestamp: clock.now, unitsWritten: Counter128(high: 0, low: units(forGB: 110)))
+        reader.nextSnapshot = makeSnapshot(timestamp: clock.now, unitsWritten: units(forGB: 110))
         await controller.checkNow()
 
         #expect(controller.latestEvaluation?.status == .normal)
@@ -583,7 +577,6 @@ struct mac_ssd_monitorTests {
     @Test func realReaderSeesThisProcess() throws {
         let samples = try #require(LibprocWriteReader().sample())
         #expect(samples.contains { $0.identity.pid == getpid() })
-        #expect(LibprocWriteReader().bootTime() != nil)
     }
 
     @Test func writesAreAttributedPerIntervalAndSession() async {
@@ -591,8 +584,7 @@ struct mac_ssd_monitorTests {
         let monitor = ProcessWriteMonitor(reader: reader)
         func close(units: UInt64) async -> WriteReport {
             await monitor.closeInterval(
-                snapshot: makeSnapshot(timestamp: 1000, unitsWritten: Counter128(high: 0, low: units)),
-                previousEntry: nil
+                snapshot: makeSnapshot(timestamp: 1000, unitsWritten: units)
             )
         }
 
@@ -626,34 +618,13 @@ struct mac_ssd_monitorTests {
         #expect(third.session.otherBytes == 3 * 512_000 - 500_000)
     }
 
-    @Test func firstCheckIsAttributedOnlyAfterReboot() async {
-        let previous = MonitorEvaluator.evaluate(
-            snapshot: makeSnapshot(timestamp: 1000, unitsWritten: Counter128(high: 0, low: 1000)),
-            previous: nil,
-            config: .default
-        ).entry
-        let snapshot = makeSnapshot(timestamp: 2000, unitsWritten: Counter128(high: 0, low: 1010))
-
-        let reader = FakeProcessReader()
-        reader.samples = [proc(1, "App", 120_000)]
-
-        reader.boot = 500
-        let noReboot = await ProcessWriteMonitor(reader: reader).closeInterval(snapshot: snapshot, previousEntry: previous)
-        #expect(noReboot.interval == nil)
-
-        reader.boot = 1500
-        let rebooted = await ProcessWriteMonitor(reader: reader).closeInterval(snapshot: snapshot, previousEntry: previous)
-        #expect(rebooted.interval?.writers == [WriterUsage(name: "App", bytes: 120_000)])
-        #expect(rebooted.interval?.otherBytes == 5_000_000)
-    }
-
     @Test @MainActor func writeAlertNamesTopWriters() async throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let suiteName = "raed.mac-ssd-monitor.tests.\(UUID().uuidString)"
         defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
 
-        let reader = FakeNVMeReader(snapshot: makeSnapshot(timestamp: 1000, unitsWritten: Counter128(high: 0, low: units(forGB: 100))))
+        let reader = FakeNVMeReader(snapshot: makeSnapshot(timestamp: 1000, unitsWritten: units(forGB: 100)))
         let processes = FakeProcessReader()
         processes.samples = [proc(1, "Busy", 0)]
         let notifier = FakeNotifier()
@@ -670,7 +641,7 @@ struct mac_ssd_monitorTests {
 
         clock.now = 1300
         processes.samples = [proc(1, "Busy", 8_000_000_000)]
-        reader.nextSnapshot = makeSnapshot(timestamp: 1300, unitsWritten: Counter128(high: 0, low: units(forGB: 110)))
+        reader.nextSnapshot = makeSnapshot(timestamp: 1300, unitsWritten: units(forGB: 110))
         await controller.checkNow()
 
         let body = try #require(notifier.sentAlerts.first { $0.kind == .writeRate }?.body)
@@ -685,24 +656,29 @@ struct mac_ssd_monitorTests {
         let entry = LogEntry(
             timestamp: 1001.5,
             serialHash: "abc",
-            dataUnitsWritten: Counter128(high: 2, low: 3),
+            dataUnitsWritten: 2,
             deltaGB: 4.25,
             rateGBPerHour: 5.5,
             elapsedSeconds: 6.5,
-            mediaErrors: Counter128(high: 7, low: 8),
-            errorLogEntriesLow: 9,
+            mediaErrors: 7,
+            errorLogEntries: 9,
             criticalWarning: 10,
             temperatureCelsius: 11,
             availableSparePercent: 12,
             lastRateAlertTimestamp: 13,
             lastDailyAlertTimestamp: 14,
-            lastErrorAlertTimestamp: 15
+            lastErrorAlertTimestamp: 15,
+            lastCriticalAlertTimestamp: 16,
+            alertedWarningFlags: 17
         )
-        let line = "1001.500,abc,2,3,4.2500,5.500,6.5,7,8,9,10,11,12,13.000,14.000,15.000"
+        let line = "1001.500,abc,2,4.2500,5.500,6.5,7,9,10,11,12,13.000,14.000,15.000,16.000,17"
         #expect(entry.toCSVLine() == line)
         #expect(LogEntry.parseCSVLine(Substring(line)) == entry)
-        #expect(LogEntry.csvHeader == "# v1,ts,serial_hash,units_hi,units_lo,delta_gb,rate_gb_hr,elapsed_s,media_err_hi,media_err_lo,err_log_lo,crit_warn,temp_c,spare_pct,last_rate_alert_ts,last_daily_alert_ts,last_err_alert_ts")
-        #expect(LogEntry.parseCSVLine(Substring(line + ",16")) == nil)
+        #expect(LogEntry.csvHeader == "# v2,ts,serial_hash,units,delta_gb,rate_gb_hr,elapsed_s,media_err,err_log,crit_warn,temp_c,spare_pct,last_rate_alert_ts,last_daily_alert_ts,last_err_alert_ts,last_crit_alert_ts,alerted_crit_warn")
+        #expect(LogEntry.parseCSVLine(Substring(line + ",18")) == nil)
+        // v1 lines have as many columns but a different layout. They must not be misread.
+        #expect(LogEntry.parseCSVLine("1001.500,abc,0,3,4.2500,5.500,300.0,0,0,0,0,33,100,,,") == nil)
+        #expect(LogEntry.parseCSVLine("1001.500,abc,0,3,,,,0,0,0,0,33,100,,,") == nil)
     }
 
     @Test func defaultsAreWithinLimitsAndKeepTheirValues() {
@@ -719,5 +695,194 @@ struct mac_ssd_monitorTests {
         low.alertCooldownMinutes = 100_000
         #expect(low.clamped().pollIntervalSeconds == 10)
         #expect(low.clamped().alertCooldownSeconds == 86_400)
+    }
+
+    // MARK: - Repeated checks
+
+    /// Runs checks through a real controller and log, with a fake drive and clock.
+    @MainActor private final class Harness {
+        let reader: FakeNVMeReader
+        let notifier = FakeNotifier()
+        let clock = FakeClock(1_000_000)
+        let logger: AppendOnlyLogger
+        let controller: SSDMonitorController
+        private var gigabytes = 1000.0
+
+        init(directory: URL) {
+            reader = FakeNVMeReader(snapshot: makeSnapshot(timestamp: 0, unitsWritten: units(forGB: 1000)))
+            logger = AppendOnlyLogger(directoryURL: directory)
+            controller = SSDMonitorController(
+                reader: reader,
+                logger: logger,
+                notifier: notifier,
+                configStore: ConfigStore(suiteName: "raed.mac-ssd-monitor.tests.\(UUID().uuidString)"),
+                processMonitor: ProcessWriteMonitor(reader: FakeProcessReader()),
+                nowProvider: { [clock] in clock.now }
+            )
+        }
+
+        /// Checks once, then moves the clock on by `seconds`.
+        func check(writing gb: Double = 0, warning: UInt8 = 0, mediaErrors: UInt64 = 0, then seconds: TimeInterval = 300) async {
+            gigabytes += gb
+            reader.nextSnapshot = makeSnapshot(
+                timestamp: clock.now,
+                unitsWritten: units(forGB: gigabytes),
+                mediaErrors: mediaErrors,
+                criticalWarning: warning
+            )
+            await controller.checkNow()
+            clock.now += seconds
+        }
+    }
+
+    @Test @MainActor func rateAlertFiresWhenPollingFasterThanTheMinimumInterval() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let harness = Harness(directory: dir)
+
+        // 960 GB/hr, checked every 30 s against a 60 s minimum.
+        await harness.check(then: 30)
+        await harness.check(writing: 8, then: 30)
+        #expect(harness.notifier.sentAlerts.isEmpty)
+        #expect(harness.controller.latestEvaluation?.rateSuppressedForShortInterval == true)
+        await harness.check(writing: 8, then: 30)
+        #expect(harness.notifier.sentAlerts.map(\.kind) == [.writeRate])
+        #expect(harness.notifier.sentAlerts.first?.body.hasPrefix("960.0 GB/hr over 1m 0s") == true)
+
+        // The cooldown still applies.
+        for _ in 0..<10 { await harness.check(writing: 8, then: 30) }
+        #expect(harness.notifier.sentAlerts.count == 1)
+    }
+
+    @Test @MainActor func alertsDoNotRepeatWhenTheLogCannotBeWritten() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let blocker = dir.appendingPathComponent("not-a-directory")
+        try Data("x".utf8).write(to: blocker)
+        let harness = Harness(directory: blocker)
+
+        for _ in 0..<4 { await harness.check(writing: 1, warning: 0x04) }
+        #expect(harness.notifier.sentAlerts.map(\.kind) == [.criticalWarning])
+        #expect(harness.controller.lastError != nil)
+        // The rate covers one interval, not the time since the last logged entry.
+        #expect(harness.controller.latestEvaluation?.entry.elapsedSeconds == 300)
+    }
+
+    @Test @MainActor func undeliveredAlertIsRetriedOnTheNextCheck() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let harness = Harness(directory: dir)
+
+        harness.notifier.delivers = false
+        await harness.check(warning: 0x04, mediaErrors: 1)
+        #expect(harness.logger.readLastEntry()?.lastCriticalAlertTimestamp == nil)
+        #expect(harness.logger.readLastEntry()?.lastErrorAlertTimestamp == nil)
+
+        harness.notifier.delivers = true
+        harness.notifier.sentAlerts = []
+        await harness.check(warning: 0x04, mediaErrors: 1)
+        await harness.check(warning: 0x04, mediaErrors: 1)
+        #expect(harness.notifier.sentAlerts.map(\.kind) == [.mediaErrors, .criticalWarning])
+    }
+
+    @Test @MainActor func writeProblemsStayVisibleDuringTheCooldown() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let harness = Harness(directory: dir)
+
+        await harness.check()
+        #expect(!harness.controller.hasActiveAlertOrError)
+        await harness.check(writing: 10)
+        await harness.check(writing: 10)
+        #expect(harness.notifier.sentAlerts.count == 1)
+        #expect(harness.controller.latestEvaluation?.alerts.isEmpty == true)
+        #expect(harness.controller.activeWriteIssue == "Write Rate Above Threshold")
+        #expect(harness.controller.hasActiveAlertOrError)
+
+        // 24-hour total over the limit, with the rate back to normal.
+        await harness.check(writing: 140, then: 3600)
+        await harness.check(writing: 1)
+        #expect(harness.controller.activeWriteIssue == "24-Hour Writes Above Threshold")
+    }
+
+    @Test @MainActor func mediaErrorsDoNotPostponeCriticalWarningReminders() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let harness = Harness(directory: dir)
+
+        // A new media error every 20 hours for 5 days, checked every 4 hours.
+        for hour in stride(from: 0, to: 120, by: 4) {
+            await harness.check(warning: 0x04, mediaErrors: UInt64(hour / 20), then: 4 * 3600)
+        }
+        #expect(harness.notifier.sentAlerts.filter { $0.kind == .criticalWarning }.count == 5)
+    }
+
+    @Test @MainActor func onlyNewCriticalWarningFlagsAlertAtOnce() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let harness = Harness(directory: dir)
+
+        // A flickering flag alerts once.
+        for index in 0..<8 { await harness.check(warning: index.isMultiple(of: 2) ? 0 : 0x02) }
+        #expect(harness.notifier.sentAlerts.count == 1)
+        // A different flag alerts at once; clearing one of two doesn't.
+        await harness.check(warning: 0x06)
+        #expect(harness.notifier.sentAlerts.count == 2)
+        await harness.check(warning: 0x04)
+        #expect(harness.notifier.sentAlerts.count == 2)
+    }
+
+    @Test @MainActor func wrongClockDoesNotWipeTheDailyTotal() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let harness = Harness(directory: dir)
+
+        // 12 GB/hr for 12 hours, then the clock is wrong for a few checks.
+        for _ in 0..<144 { await harness.check(writing: 1) }
+        for offset in [-3 * 86_400.0, 3 * 86_400.0] {
+            harness.clock.now += offset
+            for _ in 0..<3 { await harness.check() }
+            harness.clock.now -= offset
+            await harness.check()
+            let daily = try #require(harness.controller.latestEvaluation?.dailyWrites)
+            #expect(abs(daily.gigabytes - 143) < 0.01)
+            #expect(daily.coveredSeconds > 12 * 3600 - 1 && daily.coveredSeconds < 13 * 3600)
+        }
+
+        // The alert that was due still fires.
+        harness.notifier.sentAlerts = []
+        for _ in 0..<8 { await harness.check(writing: 1) }
+        #expect(harness.notifier.sentAlerts.map(\.kind) == [.dailyWrites])
+    }
+
+    @Test func appendAfterTornLineKeepsTheNewEntry() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let logger = AppendOnlyLogger(directoryURL: dir)
+        let entries = history(hours: 3, gbPerHour: 1)
+
+        // An empty file still gets a header.
+        try Data().write(to: logger.logFileURL)
+        _ = try logger.append(entries[0], maxLogBytes: 5_000_000)
+        #expect(try String(contentsOf: logger.logFileURL, encoding: .utf8).hasPrefix(LogEntry.csvHeader + "\n"))
+
+        let handle = try FileHandle(forWritingTo: logger.logFileURL)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(entries[1].toCSVLine().prefix(20).utf8))
+        try handle.close()
+
+        _ = try logger.append(entries[2], maxLogBytes: 5_000_000)
+        #expect(logger.readLastEntry()?.timestamp == entries[2].timestamp)
+        #expect(logger.readEntries(since: 0).map(\.timestamp) == [entries[0].timestamp, entries[2].timestamp])
+    }
+
+    @Test func lastEntrySurvivesAnInterruptedRotation() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let logger = AppendOnlyLogger(directoryURL: dir)
+        let entry = history(hours: 1, gbPerHour: 1)[0]
+        _ = try logger.append(entry, maxLogBytes: 5_000_000)
+        try FileManager.default.moveItem(at: logger.logFileURL, to: logger.rotatedLogFileURL)
+        #expect(logger.readLastEntry()?.timestamp == entry.timestamp)
     }
 }
