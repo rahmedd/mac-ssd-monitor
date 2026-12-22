@@ -25,7 +25,7 @@ struct mac_ssd_monitorApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        Window("SSD Monitor Settings", id: "settings") {
+        Window("SSD Monitor Settings", id: SettingsView.windowID) {
             SettingsView(controller: controller)
         }
         .windowResizability(.contentSize)

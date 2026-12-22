@@ -36,10 +36,17 @@ nonisolated final class AppendOnlyLogger: Sendable {
     static let defaultDirectoryURL: URL = {
         let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("Library", isDirectory: true)
-        return library.appendingPathComponent("Logs/mac-ssd-monitor.noindex", isDirectory: true)
+        return library.appendingPathComponent("Logs/mac-ssd-monitor.\(spotlightExcludedExtension)", isDirectory: true)
     }()
 
-    static let tailReadWindowBytes: Int = 4096
+    /// Room for about 40 log lines, enough to skip past a damaged last line.
+    static let tailReadWindowBytes = 4096
+    /// A day of 5-minute checks is about 30 KB, so the first read normally covers it.
+    private static let historyReadWindowBytes = 64 * 1024
+    private static let historyReadGrowthFactor = 4
+    /// Keeps a tiny limit from rotating the log on every check.
+    private static let minimumRotationBytes = 1024
+    private static let spotlightExcludedExtension = "noindex"
 
     let directoryURL: URL
     let logFileURL: URL
@@ -54,7 +61,44 @@ nonisolated final class AppendOnlyLogger: Sendable {
     /// Reads only the last 4 KB of `writes.log` so memory and I/O stay constant
     /// regardless of file size. Gracefully ignores trailing partial or malformed lines.
     func readLastEntry() -> LogEntry? {
-        let fd = open(logFileURL.path, O_RDONLY | O_CLOEXEC)
+        guard let tail = readTail(of: logFileURL, maxBytes: Self.tailReadWindowBytes) else {
+            return nil
+        }
+        for line in tail.lines.reversed() {
+            if let entry = LogEntry.parseCSVLine(line) {
+                return entry
+            }
+        }
+        return nil
+    }
+
+    /// Entries from `cutoff` onwards, oldest first, plus the last one before it.
+    /// Reads back only as far as needed, continuing into the rotated log.
+    func readEntries(since cutoff: TimeInterval) -> [LogEntry] {
+        let current = readEntries(in: logFileURL, since: cutoff)
+        if let oldest = current.first, oldest.timestamp <= cutoff {
+            return current
+        }
+        return readEntries(in: rotatedLogFileURL, since: cutoff) + current
+    }
+
+    private func readEntries(in url: URL, since cutoff: TimeInterval) -> [LogEntry] {
+        var window = Self.historyReadWindowBytes
+        while let tail = readTail(of: url, maxBytes: window) {
+            let entries = tail.lines.compactMap { LogEntry.parseCSVLine($0) }
+            if let start = entries.lastIndex(where: { $0.timestamp <= cutoff }) {
+                return Array(entries[start...])
+            }
+            if tail.reachedStart {
+                return entries
+            }
+            window *= Self.historyReadGrowthFactor
+        }
+        return []
+    }
+
+    private func readTail(of url: URL, maxBytes: Int) -> (lines: [Substring], reachedStart: Bool)? {
+        let fd = open(url.path, O_RDONLY | O_CLOEXEC)
         guard fd >= 0 else {
             return nil
         }
@@ -66,8 +110,7 @@ nonisolated final class AppendOnlyLogger: Sendable {
         }
 
         let fileSize = st.st_size
-        let window = Int64(Self.tailReadWindowBytes)
-        let readOffset = max(0, fileSize - window)
+        let readOffset = max(0, fileSize - Int64(maxBytes))
         let bytesToRead = Int(fileSize - readOffset)
 
         if lseek(fd, readOffset, SEEK_SET) < 0 {
@@ -100,14 +143,8 @@ nonisolated final class AppendOnlyLogger: Sendable {
             slice = slice[slice.index(after: firstNewline)...]
         }
 
-        let tailText = String(decoding: slice, as: UTF8.self)
-        let lines = tailText.split(separator: "\n", omittingEmptySubsequences: true)
-        for line in lines.reversed() {
-            if let entry = LogEntry.parseCSVLine(line) {
-                return entry
-            }
-        }
-        return nil
+        let text = String(decoding: slice, as: UTF8.self)
+        return (text.split(separator: "\n", omittingEmptySubsequences: true), readOffset == 0)
     }
 
     /// Appends exactly one compact CSV line via `O_APPEND` without `fsync()`.
@@ -115,7 +152,7 @@ nonisolated final class AppendOnlyLogger: Sendable {
     func append(_ entry: LogEntry, maxLogBytes: Int) throws -> AppendResult {
         try ensureExcludedDirectory()
 
-        let effectiveMaxBytes = Int64(max(1024, maxLogBytes))
+        let effectiveMaxBytes = Int64(max(Self.minimumRotationBytes, maxLogBytes))
         var st = stat()
         var currentSize: Int64 = 0
         var fileExists = false
@@ -171,7 +208,7 @@ nonisolated final class AppendOnlyLogger: Sendable {
         var st = stat()
         let size: Int64 = stat(logFileURL.path, &st) == 0 ? st.st_size : 0
         let excluded = (try? directoryURL.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup) ?? false
-        let spotlightExcluded = directoryURL.pathExtension == "noindex"
+        let spotlightExcluded = directoryURL.pathExtension == Self.spotlightExcludedExtension
         return LogStorageMetadata(
             fileSizeBytes: size,
             isExcludedFromBackup: excluded,

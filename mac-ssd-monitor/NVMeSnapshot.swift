@@ -57,6 +57,10 @@ nonisolated struct Counter128: Equatable, Comparable, Sendable {
 }
 
 nonisolated struct NVMeSnapshot: Equatable, Sendable {
+    /// Shown when the drive doesn't report a model name.
+    static let fallbackModelName = "Built-in NVMe SSD"
+    private static let celsiusZeroInKelvin = 273.15
+
     let timestamp: TimeInterval
     let model: String
     let serialHash: String
@@ -72,7 +76,7 @@ nonisolated struct NVMeSnapshot: Equatable, Sendable {
 
     var temperatureCelsius: Int? {
         guard temperatureKelvin > 0 else { return nil }
-        return Int(temperatureKelvin) - 273
+        return Int((Double(temperatureKelvin) - Self.celsiusZeroInKelvin).rounded())
     }
 
     var totalWrittenGB: Double {
@@ -127,14 +131,14 @@ nonisolated struct IOKitNVMeReader: NVMeReading {
         switch status {
         case NVMeReadStatusSuccess:
             let model = withUnsafeBytes(of: raw.model) { buffer in
-                decodeCString(buffer) ?? "Built-in NVMe SSD"
+                decodeCString(buffer) ?? ""
             }
             let serial = withUnsafeBytes(of: raw.serial) { buffer in
                 decodeCString(buffer) ?? ""
             }
             return NVMeSnapshot(
                 timestamp: timestamp,
-                model: model.isEmpty ? "Built-in NVMe SSD" : model,
+                model: model.isEmpty ? NVMeSnapshot.fallbackModelName : model,
                 serialHash: NVMeSnapshot.hashSerial(serial),
                 dataUnitsWritten: Counter128(high: raw.dataUnitsWrittenHigh, low: raw.dataUnitsWrittenLow),
                 mediaErrors: Counter128(high: raw.mediaErrorsHigh, low: raw.mediaErrorsLow),

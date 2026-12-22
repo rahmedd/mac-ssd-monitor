@@ -8,26 +8,30 @@ import Foundation
 import SwiftUI
 
 struct SettingsView: View {
+    static let windowID = "settings"
+    private static let fieldWidth: CGFloat = 90
+
     @Bindable var controller: SSDMonitorController
 
     @State private var draft: MonitorConfig
-    @State private var cooldownMinutes: Double
     @FocusState private var focusedField: Field?
 
     private enum Field: Hashable {
-        case writeRate, writeDelta, minRateInterval, mediaErrors, cooldown, pollInterval, maxLogSize
+        case writeRate, dailyWrites, minRateInterval, mediaErrors, cooldown, pollInterval, maxLogSize
     }
 
     init(controller: SSDMonitorController) {
         self.controller = controller
         _draft = State(initialValue: controller.config)
-        _cooldownMinutes = State(initialValue: controller.config.alertCooldownSeconds / 60.0)
+    }
+
+    /// Shows the default when a field is cleared.
+    private static func placeholder(_ setting: KeyPath<MonitorConfig, Double>) -> String {
+        MonitorConfig.default[keyPath: setting].formatted()
     }
 
     private var effectiveDraft: MonitorConfig {
-        var copy = draft
-        copy.alertCooldownSeconds = cooldownMinutes * 60.0
-        return copy.clamped()
+        draft.clamped()
     }
 
     private var hasUnsavedChanges: Bool {
@@ -38,52 +42,52 @@ struct SettingsView: View {
         Form {
             Section("Alert Thresholds") {
                 LabeledContent("Write rate (GB/hr)") {
-                    TextField("25", value: $draft.writeRateThresholdGBPerHour, format: .number)
+                    TextField(Self.placeholder(\.writeRateThresholdGBPerHour), value: $draft.writeRateThresholdGBPerHour, format: .number)
                         .focused($focusedField, equals: .writeRate)
-                        .frame(width: 90)
+                        .frame(width: Self.fieldWidth)
                         .multilineTextAlignment(.trailing)
                 }
-                LabeledContent("Single-interval delta (GB)") {
-                    TextField("5", value: $draft.writeDeltaThresholdGB, format: .number)
-                        .focused($focusedField, equals: .writeDelta)
-                        .frame(width: 90)
+                LabeledContent("Writes per 24 hours (GB)") {
+                    TextField(Self.placeholder(\.dailyWriteThresholdGB), value: $draft.dailyWriteThresholdGB, format: .number)
+                        .focused($focusedField, equals: .dailyWrites)
+                        .frame(width: Self.fieldWidth)
                         .multilineTextAlignment(.trailing)
                 }
                 LabeledContent("Min interval for rate alerts (s)") {
-                    TextField("60", value: $draft.minRateIntervalSeconds, format: .number)
+                    TextField(Self.placeholder(\.minRateIntervalSeconds), value: $draft.minRateIntervalSeconds, format: .number)
                         .focused($focusedField, equals: .minRateInterval)
-                        .frame(width: 90)
+                        .frame(width: Self.fieldWidth)
                         .multilineTextAlignment(.trailing)
                 }
                 LabeledContent("NVMe media errors threshold") {
-                    TextField("0", value: $draft.mediaErrorThreshold, format: .number)
+                    TextField(MonitorConfig.default.mediaErrorThreshold.formatted(), value: $draft.mediaErrorThreshold, format: .number)
                         .focused($focusedField, equals: .mediaErrors)
-                        .frame(width: 90)
+                        .frame(width: Self.fieldWidth)
                         .multilineTextAlignment(.trailing)
                 }
-                LabeledContent("Alert cooldown (min)") {
-                    TextField("30", value: $cooldownMinutes, format: .number)
+                LabeledContent("Write rate alert cooldown (min)") {
+                    TextField(Self.placeholder(\.alertCooldownMinutes), value: $draft.alertCooldownMinutes, format: .number)
                         .focused($focusedField, equals: .cooldown)
-                        .frame(width: 90)
+                        .frame(width: Self.fieldWidth)
                         .multilineTextAlignment(.trailing)
                 }
                 Toggle("Alert on NVMe critical warning flags", isOn: $draft.alertOnCriticalWarning)
-                Text("Set write rate or delta threshold to 0 to disable that alert. New media errors always alert immediately.")
+                Text("Set a write threshold to 0 to disable that alert. The 24-hour alert repeats at most once a day. New media errors and critical warnings alert immediately, then once a day while they last.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Section("Monitoring & Log Rotation") {
                 LabeledContent("Poll interval (s)") {
-                    TextField("300", value: $draft.pollIntervalSeconds, format: .number)
+                    TextField(Self.placeholder(\.pollIntervalSeconds), value: $draft.pollIntervalSeconds, format: .number)
                         .focused($focusedField, equals: .pollInterval)
-                        .frame(width: 90)
+                        .frame(width: Self.fieldWidth)
                         .multilineTextAlignment(.trailing)
                 }
                 LabeledContent("Rotate log at (MB)") {
-                    TextField("5", value: $draft.maxLogSizeMB, format: .number)
+                    TextField(Self.placeholder(\.maxLogSizeMB), value: $draft.maxLogSizeMB, format: .number)
                         .focused($focusedField, equals: .maxLogSize)
-                        .frame(width: 90)
+                        .frame(width: Self.fieldWidth)
                         .multilineTextAlignment(.trailing)
                 }
                 Toggle(
@@ -148,7 +152,6 @@ struct SettingsView: View {
                 HStack {
                     Button("Reset Defaults") {
                         draft = .default
-                        cooldownMinutes = MonitorConfig.default.alertCooldownSeconds / 60.0
                     }
                     Spacer()
                     Button("Save") {
@@ -171,7 +174,6 @@ struct SettingsView: View {
         .frame(width: 480, height: 590)
         .onAppear {
             draft = controller.config
-            cooldownMinutes = controller.config.alertCooldownSeconds / 60.0
             controller.clearStatusBanner()
             controller.refreshStatusMetadata()
         }
@@ -181,7 +183,6 @@ struct SettingsView: View {
         let normalized = effectiveDraft
         controller.updateConfig(normalized)
         draft = normalized
-        cooldownMinutes = normalized.alertCooldownSeconds / 60.0
     }
 
     private var exclusionStatusText: String {

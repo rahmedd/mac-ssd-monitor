@@ -15,6 +15,7 @@ final class SSDMonitorController {
     private(set) var config: MonitorConfig
     private(set) var latestSnapshot: NVMeSnapshot?
     private(set) var latestEvaluation: EvaluationResult?
+    private(set) var writeReport: WriteReport?
     private(set) var lastError: String?
     private(set) var logMetadata: LogStorageMetadata
     private(set) var notificationState: NotificationPermissionState = .unknown
@@ -26,9 +27,20 @@ final class SSDMonitorController {
     private let reader: any NVMeReading
     private let notifier: any AlertDelivering
     private let configStore: ConfigStore
+    private let processMonitor: ProcessWriteMonitor
     private let nowProvider: @Sendable () -> TimeInterval
 
+    /// How often per-process counters are read between checks. A process that
+    /// starts and exits within this window is missed.
+    private static let processSampleSeconds = 15
+    private static let processSampleLeewaySeconds = 3
+
+    /// Letting macOS delay a check slightly lets it batch wake-ups and save power.
+    private static let checkLeewayFraction = 0.1
+    private static let checkLeewaySeconds = 1...30
+
     private var timer: DispatchSourceTimer?
+    private var processTimer: DispatchSourceTimer?
     private var wakeObserver: (any NSObjectProtocol)?
     private var didStart = false
 
@@ -67,12 +79,14 @@ final class SSDMonitorController {
         logger: AppendOnlyLogger = AppendOnlyLogger(),
         notifier: any AlertDelivering = UNNotificationSender(),
         configStore: ConfigStore = ConfigStore(),
+        processMonitor: ProcessWriteMonitor = ProcessWriteMonitor(),
         nowProvider: @escaping @Sendable () -> TimeInterval = { Date().timeIntervalSince1970 }
     ) {
         self.reader = reader
         self.logger = logger
         self.notifier = notifier
         self.configStore = configStore
+        self.processMonitor = processMonitor
         self.nowProvider = nowProvider
         self.config = configStore.load()
         self.logMetadata = logger.metadata()
@@ -99,6 +113,7 @@ final class SSDMonitorController {
 
         UNNotificationSender.installForegroundPresentation()
         scheduleTimer()
+        scheduleProcessTimer()
         Task {
             await refreshNotificationState()
             if notificationState == .notDetermined {
@@ -116,17 +131,23 @@ final class SSDMonitorController {
         let currentConfig = config
         let currentReader = reader
         let currentLogger = logger
+        let currentProcessMonitor = processMonitor
         let currentNow = nowProvider()
 
         do {
-            let outcome = try await Task.detached(priority: .utility) { () throws -> (NVMeSnapshot, EvaluationResult, String?) in
+            let outcome = try await Task.detached(priority: .utility) { () async throws -> (NVMeSnapshot, EvaluationResult, WriteReport, String?) in
                 let snapshot = try currentReader.read(at: currentNow)
                 let previous = currentLogger.readLastEntry()
+                let writeReport = await currentProcessMonitor.closeInterval(
+                    snapshot: snapshot,
+                    previousEntry: previous
+                )
                 let evaluation = MonitorEvaluator.evaluate(
                     snapshot: snapshot,
                     previous: previous,
+                    history: currentLogger.readEntries(since: snapshot.timestamp - DailyWrites.windowSeconds),
                     config: currentConfig
-                )
+                ).namingWriters(writeReport.interval)
                 // A logging failure must never suppress health alerts: a failing
                 // drive is exactly when log writes are likely to fail too.
                 var logErrorMessage: String?
@@ -138,12 +159,13 @@ final class SSDMonitorController {
                 } catch {
                     logErrorMessage = error.localizedDescription
                 }
-                return (snapshot, evaluation, logErrorMessage)
+                return (snapshot, evaluation, writeReport, logErrorMessage)
             }.value
 
             latestSnapshot = outcome.0
             latestEvaluation = outcome.1
-            lastError = outcome.2
+            writeReport = outcome.2
+            lastError = outcome.3
             logMetadata = logger.metadata()
 
             for alert in outcome.1.alerts {
@@ -233,12 +255,28 @@ final class SSDMonitorController {
         }
     }
 
+    private func scheduleProcessTimer() {
+        let monitor = processMonitor
+        let interval = DispatchTimeInterval.seconds(Self.processSampleSeconds)
+        let source = DispatchSource.makeTimerSource(queue: .main)
+        source.schedule(deadline: .now(), repeating: interval, leeway: .seconds(Self.processSampleLeewaySeconds))
+        source.setEventHandler {
+            Task.detached(priority: .utility) {
+                await monitor.sample()
+            }
+        }
+        source.resume()
+        processTimer = source
+    }
+
     private func scheduleTimer() {
         timer?.cancel()
         timer = nil
 
-        let interval = max(10, config.pollIntervalSeconds)
-        let leewaySeconds = min(30, max(1, Int(interval * 0.1)))
+        // `config` is always clamped, so the interval is within its limits.
+        let interval = config.pollIntervalSeconds
+        let leeway = Self.checkLeewaySeconds
+        let leewaySeconds = min(max(Int(interval * Self.checkLeewayFraction), leeway.lowerBound), leeway.upperBound)
 
         let source = DispatchSource.makeTimerSource(queue: .main)
         source.schedule(

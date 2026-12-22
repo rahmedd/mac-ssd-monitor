@@ -36,6 +36,11 @@ struct MenuBarContentView: View {
 
             metricsGrid
 
+            if let report = controller.writeReport {
+                Divider()
+                TopWritersView(report: report)
+            }
+
             if let evaluation = controller.latestEvaluation, evaluation.rateSuppressedForShortInterval {
                 Text("Rate alert suppressed (interval shorter than \(Int(controller.config.minRateIntervalSeconds))s minimum).")
                     .font(.caption2)
@@ -67,7 +72,7 @@ struct MenuBarContentView: View {
                 .foregroundStyle(controller.hasActiveAlertOrError ? .orange : .primary)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(controller.latestSnapshot?.model ?? "Built-in NVMe SSD")
+                Text(controller.latestSnapshot?.model ?? NVMeSnapshot.fallbackModelName)
                     .font(.headline)
                     .lineLimit(1)
                 Text(statusSummary)
@@ -99,6 +104,10 @@ struct MenuBarContentView: View {
                 metricValue(elapsedText)
             }
             GridRow {
+                metricLabel("Last 24 Hours")
+                metricValue(dailyText)
+            }
+            GridRow {
                 metricLabel("Lifetime Written")
                 metricValue(lifetimeWrittenText)
             }
@@ -123,7 +132,7 @@ struct MenuBarContentView: View {
             .disabled(controller.isChecking)
 
             Button("Settings…") {
-                openWindow(id: "settings")
+                openWindow(id: SettingsView.windowID)
                 NSApp.activate(ignoringOtherApps: true)
             }
 
@@ -210,6 +219,14 @@ struct MenuBarContentView: View {
     private var elapsedText: String {
         guard let elapsed = controller.latestEvaluation?.entry.elapsedSeconds else { return "—" }
         return MonitorEvaluator.formatDuration(elapsed)
+    }
+
+    private var dailyText: String {
+        guard let daily = controller.latestEvaluation?.dailyWrites else { return "—" }
+        let total = String(format: "%.1f GB", daily.gigabytes)
+        // Say so while the log doesn't reach back a full day yet.
+        guard daily.coveredSeconds < DailyWrites.windowSeconds else { return total }
+        return "\(total) in \(MonitorEvaluator.formatDuration(daily.coveredSeconds))"
     }
 
     private var lifetimeWrittenText: String {
