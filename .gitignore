@@ -8,6 +8,7 @@ xcuserdata/
 # Build output
 DerivedData/
 build/
+dist/
 
 # Coverage / profiling output
 *.profraw

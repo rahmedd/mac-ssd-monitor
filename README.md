@@ -12,8 +12,40 @@ Built for Apple silicon Macs. External drives are not monitored.
 
 Requires macOS 27.3 and Xcode 27.3 or later.
 
+For development:
+
 1. Open `mac-ssd-monitor.xcodeproj` in Xcode.
 2. Press ⌘R.
+
+## Package a release
+
+### For this Mac
+
+```sh
+./scripts/package.sh
+```
+
+This creates an ad-hoc signed build in `dist/local/`: the app, a drag-to-install DMG and a zip. The DMG and zip names end in `-local`. Don't share these files: Gatekeeper blocks them on other Macs.
+
+Copy the app to `/Applications` before turning on **Launch at Login**.
+
+### For other Macs
+
+This needs an Apple Developer Program membership and a **Developer ID Application** certificate. Create a notary profile once with `xcrun notarytool store-credentials`, then run:
+
+```sh
+DEVELOPER_ID_APPLICATION="Developer ID Application: Your Name (TEAMID)" \
+NOTARY_PROFILE="your-notary-profile" \
+./scripts/package.sh
+```
+
+This signs, notarizes and staples both the app and the DMG, and puts them in `dist/release/` with a zip. Files are moved there only if every step succeeds.
+
+It also saves each release's `.xcarchive` in `dist/archives/`. Back these up: they contain the debug symbols needed to read crash reports. `dist/` is not in Git.
+
+You can also package from Xcode: choose **Product → Archive**, then in the Organizer use **Distribute App → Copy App** for local use or **Developer ID** for distribution.
+
+mac-ssd-monitor is a menu bar app (`LSUIElement`). Launching it adds the drive icon to the menu bar; it does not appear in the Dock or open a window on launch.
 
 ## Use
 
