@@ -3,33 +3,32 @@
 //  mac-ssd-monitor
 //
 
-import SwiftUI
+import AppKit
 
+/// The app runs as up to two processes from this one executable: the monitor,
+/// which is always running, and the panel, which runs only while it is open.
 @main
-struct mac_ssd_monitorApp: App {
-    @State private var controller: SSDMonitorController
-
-    init() {
-        let controller = SSDMonitorController()
-        _controller = State(initialValue: controller)
-        Task { @MainActor in
-            controller.start()
+enum MacSSDMonitorApp {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate: any NSApplicationDelegate = CommandLine.arguments.contains(PanelProcess.launchArgument)
+            ? PanelProcess()
+            : MonitorProcess()
+        app.delegate = delegate
+        // `NSApplication.delegate` is weak.
+        withExtendedLifetime(delegate) {
+            app.run()
         }
     }
+}
 
-    var body: some Scene {
-        MenuBarExtra {
-            MenuBarContentView(controller: controller)
-        } label: {
-            Image(systemName: controller.menuBarSymbolName)
-        }
-        .menuBarExtraStyle(.window)
+@MainActor
+final class MonitorProcess: NSObject, NSApplicationDelegate {
+    private let controller = SSDMonitorController()
+    private var statusItem: StatusItemController?
 
-        Window("SSD Monitor Settings", id: SettingsView.windowID) {
-            SettingsView(controller: controller)
-        }
-        .windowResizability(.contentSize)
-        // Menu bar app: never open Settings on launch (including Launch at Login).
-        .defaultLaunchBehavior(.suppressed)
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        statusItem = StatusItemController(controller: controller)
+        controller.start()
     }
 }

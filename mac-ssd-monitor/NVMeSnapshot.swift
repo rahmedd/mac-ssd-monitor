@@ -23,7 +23,7 @@ nonisolated extension UInt64 {
     }
 }
 
-nonisolated struct NVMeSnapshot: Equatable, Sendable {
+nonisolated struct NVMeSnapshot: Codable, Equatable, Sendable {
     /// Shown when the drive doesn't report a model name.
     static let fallbackModelName = "Built-in NVMe SSD"
     private static let celsiusZeroInKelvin = 273.15

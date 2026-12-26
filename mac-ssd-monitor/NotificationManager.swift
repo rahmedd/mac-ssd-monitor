@@ -7,7 +7,7 @@ import AppKit
 import Foundation
 import UserNotifications
 
-enum NotificationPermissionState: Equatable, Sendable {
+nonisolated enum NotificationPermissionState: Codable, Equatable, Sendable {
     case notDetermined
     case authorized
     case denied

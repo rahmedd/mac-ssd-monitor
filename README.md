@@ -60,3 +60,10 @@ The app checks the drive every 5 minutes by default.
 - **System & other** in Top Writers covers system processes, which macOS doesn't let the app read, and processes that exit quickly.
 - Per-app numbers include writes to any disk, and reset when you quit.
 - Readings are logged to `~/Library/Logs/mac-ssd-monitor.noindex/writes.log`. Nothing leaves your Mac.
+
+## Memory use
+
+The app uses 10 to 11 MB while it runs in the background. Two things keep it there:
+
+- **The panel and Settings run in their own process**, which exits when you close them. SwiftUI takes 10 MB or more once used and doesn't give it back, so the background process must not create SwiftUI views.
+- **`MallocSpaceEfficient`** in `mac-ssd-monitor-Info.plist` saves about 4 MB. macOS applies it when it opens the app, but not when the executable is started directly, so measure a packaged build opened from Finder.

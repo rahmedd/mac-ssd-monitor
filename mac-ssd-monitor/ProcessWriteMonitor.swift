@@ -70,13 +70,13 @@ nonisolated struct LibprocWriteReader: ProcessWriteReading {
     }
 }
 
-nonisolated struct WriterUsage: Equatable, Identifiable, Sendable {
+nonisolated struct WriterUsage: Codable, Equatable, Identifiable, Sendable {
     let name: String
     let bytes: UInt64
     var id: String { name }
 }
 
-nonisolated struct WriteBreakdown: Equatable, Sendable {
+nonisolated struct WriteBreakdown: Codable, Equatable, Sendable {
     static let otherLabel = "System & other"
 
     /// Apps that wrote something, largest first.
@@ -110,7 +110,7 @@ nonisolated struct WriteBreakdown: Equatable, Sendable {
     }
 }
 
-nonisolated struct WriteReport: Equatable, Sendable {
+nonisolated struct WriteReport: Codable, Equatable, Sendable {
     /// Writes between the last two checks; `nil` until two checks can be compared.
     let interval: WriteBreakdown?
     /// Writes since the monitor's first check.

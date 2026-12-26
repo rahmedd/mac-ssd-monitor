@@ -3,12 +3,12 @@
 //  mac-ssd-monitor
 //
 
-import AppKit
 import SwiftUI
 
 struct MenuBarContentView: View {
-    @Bindable var controller: SSDMonitorController
-    @Environment(\.openWindow) private var openWindow
+    let model: PanelModel
+
+    private var state: MonitorState { model.state }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -16,14 +16,14 @@ struct MenuBarContentView: View {
 
             Divider()
 
-            if let error = controller.lastError {
+            if let error = state.lastError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if let evaluation = controller.latestEvaluation, !evaluation.alerts.isEmpty {
+            if let evaluation = state.latestEvaluation, !evaluation.alerts.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(evaluation.alerts.enumerated()), id: \.offset) { _, alert in
                         Label("\(alert.title): \(alert.body)", systemImage: "bell.badge.fill")
@@ -36,19 +36,19 @@ struct MenuBarContentView: View {
 
             metricsGrid
 
-            if let report = controller.writeReport {
+            if let report = state.writeReport {
                 Divider()
                 TopWritersView(report: report)
             }
 
-            if let evaluation = controller.latestEvaluation, evaluation.rateSuppressedForShortInterval {
-                Text("Rate alert suppressed (interval shorter than \(Int(controller.config.minRateIntervalSeconds))s minimum).")
+            if let evaluation = state.latestEvaluation, evaluation.rateSuppressedForShortInterval {
+                Text("Rate alert suppressed (interval shorter than \(Int(state.config.minRateIntervalSeconds))s minimum).")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if let entry = controller.latestEvaluation?.entry {
+            if let entry = state.latestEvaluation?.entry {
                 Text("Last checked \(Date(timeIntervalSince1970: entry.timestamp), style: .relative) ago")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -61,18 +61,18 @@ struct MenuBarContentView: View {
         .padding(14)
         .frame(width: 310)
         .onAppear {
-            controller.refreshStatusMetadata()
+            model.refreshStatus()
         }
     }
 
     private var header: some View {
         HStack(spacing: 8) {
-            Image(systemName: controller.menuBarSymbolName)
+            Image(systemName: state.menuBarSymbolName)
                 .font(.title3)
-                .foregroundStyle(controller.hasActiveAlertOrError ? .orange : .primary)
+                .foregroundStyle(state.hasActiveAlertOrError ? .orange : .primary)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(controller.latestSnapshot?.model ?? NVMeSnapshot.fallbackModelName)
+                Text(state.latestSnapshot?.model ?? NVMeSnapshot.fallbackModelName)
                     .font(.headline)
                     .lineLimit(1)
                 Text(statusSummary)
@@ -82,7 +82,7 @@ struct MenuBarContentView: View {
 
             Spacer()
 
-            if controller.isChecking {
+            if state.isChecking {
                 ProgressView()
                     .controlSize(.small)
             }
@@ -113,7 +113,7 @@ struct MenuBarContentView: View {
             }
             GridRow {
                 metricLabel("Media Errors")
-                metricValue(controller.latestSnapshot.map { String($0.mediaErrors) } ?? "—")
+                metricValue(state.latestSnapshot.map { String($0.mediaErrors) } ?? "—")
             }
             GridRow {
                 metricLabel("Temp / Used / Spare")
@@ -125,28 +125,27 @@ struct MenuBarContentView: View {
     private var actionsRow: some View {
         HStack(spacing: 8) {
             Button {
-                Task { await controller.checkNow() }
+                model.checkNow()
             } label: {
                 Text("Check Now")
             }
-            .disabled(controller.isChecking)
+            .disabled(state.isChecking)
 
             Button("Settings…") {
-                openWindow(id: SettingsView.windowID)
-                NSApp.activate(ignoringOtherApps: true)
+                model.openSettings()
             }
 
             Spacer()
 
             Button {
-                controller.revealLogInFinder()
+                model.revealLogInFinder()
             } label: {
                 Image(systemName: "folder")
             }
             .help("Reveal Log in Finder")
 
             Button("Quit") {
-                NSApplication.shared.terminate(nil)
+                model.quit()
             }
         }
         .buttonStyle(.bordered)
@@ -167,17 +166,17 @@ struct MenuBarContentView: View {
     }
 
     private var statusSummary: String {
-        if controller.lastError != nil {
+        if state.lastError != nil {
             // The error itself is shown below, so don't let it hide a drive problem.
-            return controller.activeHealthIssue ?? (controller.latestSnapshot == nil ? "Read Error" : "Error")
+            return state.activeHealthIssue ?? (state.latestSnapshot == nil ? "Read Error" : "Error")
         }
-        guard let evaluation = controller.latestEvaluation else {
+        guard let evaluation = state.latestEvaluation else {
             return "Waiting for first reading…"
         }
         if !evaluation.alerts.isEmpty {
             return "Alert Triggered"
         }
-        if let issue = controller.activeHealthIssue ?? controller.activeWriteIssue {
+        if let issue = state.activeHealthIssue ?? state.activeWriteIssue {
             return issue
         }
         switch evaluation.status {
@@ -195,35 +194,35 @@ struct MenuBarContentView: View {
     }
 
     private var statusColor: Color {
-        if controller.lastError != nil {
+        if state.lastError != nil {
             return .red
         }
-        if let alerts = controller.latestEvaluation?.alerts, !alerts.isEmpty {
+        if let alerts = state.latestEvaluation?.alerts, !alerts.isEmpty {
             return .orange
         }
-        if controller.activeHealthIssue != nil || controller.activeWriteIssue != nil {
+        if state.activeHealthIssue != nil || state.activeWriteIssue != nil {
             return .orange
         }
         return .secondary
     }
 
     private var deltaText: String {
-        guard let delta = controller.latestEvaluation?.entry.deltaGB else { return "—" }
+        guard let delta = state.latestEvaluation?.entry.deltaGB else { return "—" }
         return String(format: "%.3f GB", delta)
     }
 
     private var rateText: String {
-        guard let rate = controller.latestEvaluation?.entry.rateGBPerHour else { return "—" }
+        guard let rate = state.latestEvaluation?.entry.rateGBPerHour else { return "—" }
         return String(format: "%.2f GB/hr", rate)
     }
 
     private var elapsedText: String {
-        guard let elapsed = controller.latestEvaluation?.entry.elapsedSeconds else { return "—" }
+        guard let elapsed = state.latestEvaluation?.entry.elapsedSeconds else { return "—" }
         return MonitorEvaluator.formatDuration(elapsed)
     }
 
     private var dailyText: String {
-        guard let daily = controller.latestEvaluation?.dailyWrites else { return "—" }
+        guard let daily = state.latestEvaluation?.dailyWrites else { return "—" }
         let total = String(format: "%.1f GB", daily.gigabytes)
         // Say so while the log doesn't reach back a full day yet.
         guard daily.coveredSeconds < DailyWrites.windowSeconds else { return total }
@@ -231,7 +230,7 @@ struct MenuBarContentView: View {
     }
 
     private var lifetimeWrittenText: String {
-        guard let gb = controller.latestSnapshot?.totalWrittenGB else { return "—" }
+        guard let gb = state.latestSnapshot?.totalWrittenGB else { return "—" }
         if gb >= 1000 {
             return String(format: "%.2f TB", gb / 1000.0)
         }
@@ -239,7 +238,7 @@ struct MenuBarContentView: View {
     }
 
     private var healthSummaryText: String {
-        guard let snapshot = controller.latestSnapshot else { return "—" }
+        guard let snapshot = state.latestSnapshot else { return "—" }
         let temp = snapshot.temperatureCelsius.map { "\($0)°C" } ?? "—"
         return "\(temp) · \(snapshot.percentageUsed)% · \(snapshot.availableSparePercent)%"
     }

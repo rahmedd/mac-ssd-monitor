@@ -5,7 +5,7 @@
 
 import Foundation
 
-nonisolated struct LogEntry: Equatable, Sendable {
+nonisolated struct LogEntry: Codable, Equatable, Sendable {
     /// The log's columns, in file order. Writing, reading and the header all use
     /// this list. Raise `formatVersion` when changing it. Older logs are not
     /// supported; check that their lines fail to parse instead of being misread.
@@ -171,32 +171,32 @@ nonisolated struct LogEntry: Equatable, Sendable {
     }
 }
 
-nonisolated enum RebaselineReason: Equatable, Sendable {
+nonisolated enum RebaselineReason: Codable, Equatable, Sendable {
     case driveChanged
     case counterReset
 }
 
-nonisolated enum EvaluationStatus: Equatable, Sendable {
+nonisolated enum EvaluationStatus: Codable, Equatable, Sendable {
     case baseline
     case normal
     case rebaselined(RebaselineReason)
     case clockSkew
 }
 
-nonisolated enum AlertKind: String, Equatable, Sendable {
+nonisolated enum AlertKind: String, Codable, Equatable, Sendable {
     case writeRate = "ssd-write-rate"
     case dailyWrites = "ssd-daily-writes"
     case mediaErrors = "ssd-media-errors"
     case criticalWarning = "ssd-critical-warning"
 }
 
-nonisolated struct AlertEvent: Equatable, Sendable {
+nonisolated struct AlertEvent: Codable, Equatable, Sendable {
     let kind: AlertKind
     let title: String
     let body: String
 }
 
-nonisolated struct EvaluationResult: Equatable, Sendable {
+nonisolated struct EvaluationResult: Codable, Equatable, Sendable {
     let status: EvaluationStatus
     let entry: LogEntry
     let alerts: [AlertEvent]
@@ -209,7 +209,10 @@ nonisolated struct EvaluationResult: Equatable, Sendable {
     /// Adds the biggest writers to the rate alert, when they are known. The daily
     /// alert is left alone: the breakdown only covers the last interval.
     func namingWriters(_ breakdown: WriteBreakdown?) -> EvaluationResult {
-        guard let summary = breakdown?.summary(), !summary.isEmpty else {
+        // Most checks have no alert to add to. Formatting sizes loads about 1 MB of
+        // system data that stays in memory, so do it only when needed.
+        guard alerts.contains(where: { $0.kind == .writeRate }),
+            let summary = breakdown?.summary(), !summary.isEmpty else {
             return self
         }
         return EvaluationResult(

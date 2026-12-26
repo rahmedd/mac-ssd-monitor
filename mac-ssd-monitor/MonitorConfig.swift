@@ -5,7 +5,7 @@
 
 import Foundation
 
-nonisolated struct MonitorConfig: Equatable, Sendable {
+nonisolated struct MonitorConfig: Codable, Equatable, Sendable {
     var pollIntervalSeconds: TimeInterval = 5 * TimeUnits.minute
     var writeRateThresholdGBPerHour: Double = 50.0
     var dailyWriteThresholdGB: Double = 150.0

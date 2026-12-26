@@ -12,17 +12,7 @@ import ServiceManagement
 @Observable
 @MainActor
 final class SSDMonitorController {
-    private(set) var config: MonitorConfig
-    private(set) var latestSnapshot: NVMeSnapshot?
-    private(set) var latestEvaluation: EvaluationResult?
-    private(set) var writeReport: WriteReport?
-    private(set) var lastError: String?
-    private(set) var logMetadata: LogStorageMetadata
-    private(set) var notificationState: NotificationPermissionState = .unknown
-    private(set) var launchAtLoginEnabled: Bool = false
-    private(set) var launchAtLoginNeedsApproval: Bool = false
-    private(set) var isChecking: Bool = false
-    private(set) var statusBannerMessage: String?
+    private(set) var state: MonitorState
 
     let logger: AppendOnlyLogger
     private let reader: any NVMeReading
@@ -47,53 +37,6 @@ final class SSDMonitorController {
     /// The last reading, kept here too in case it couldn't be logged.
     private var lastEntry: LogEntry?
 
-    var hasActiveAlertOrError: Bool {
-        if lastError != nil || activeHealthIssue != nil || activeWriteIssue != nil {
-            return true
-        }
-        guard let eval = latestEvaluation else {
-            return false
-        }
-        return !eval.alerts.isEmpty
-    }
-
-    /// A drive health problem that is still present in the latest reading,
-    /// whether or not a notification fired for it on this poll (cooldowns can
-    /// hold back repeat notifications while the condition persists).
-    var activeHealthIssue: String? {
-        guard let snapshot = latestSnapshot else {
-            return nil
-        }
-        if snapshot.criticalWarning != 0 {
-            return "Critical Warning Active"
-        }
-        if snapshot.mediaErrors > config.mediaErrorThreshold {
-            return "Media Errors Above Threshold"
-        }
-        return nil
-    }
-
-    /// Writes that are still over a threshold, whether or not a notification
-    /// fired for them on this poll.
-    var activeWriteIssue: String? {
-        guard let evaluation = latestEvaluation else {
-            return nil
-        }
-        if config.writeRateThresholdGBPerHour > 0,
-            let rate = evaluation.sustainedRateGBPerHour, rate > config.writeRateThresholdGBPerHour {
-            return "Write Rate Above Threshold"
-        }
-        if config.dailyWriteThresholdGB > 0,
-            let daily = evaluation.dailyWrites, daily.gigabytes > config.dailyWriteThresholdGB {
-            return "24-Hour Writes Above Threshold"
-        }
-        return nil
-    }
-
-    var menuBarSymbolName: String {
-        hasActiveAlertOrError ? "exclamationmark.triangle.fill" : "internaldrive"
-    }
-
     init(
         reader: any NVMeReading = IOKitNVMeReader(),
         logger: AppendOnlyLogger = AppendOnlyLogger(),
@@ -108,8 +51,7 @@ final class SSDMonitorController {
         self.configStore = configStore
         self.processMonitor = processMonitor
         self.nowProvider = nowProvider
-        self.config = configStore.load()
-        self.logMetadata = logger.metadata()
+        self.state = MonitorState(config: configStore.load(), logMetadata: logger.metadata())
         refreshLaunchAtLogin()
     }
 
@@ -140,18 +82,18 @@ final class SSDMonitorController {
         }
         Task {
             await refreshNotificationState()
-            if notificationState == .notDetermined {
+            if state.notificationState == .notDetermined {
                 await requestNotificationPermission()
             }
         }
     }
 
     func checkNow() async {
-        guard !isChecking else { return }
-        isChecking = true
-        defer { isChecking = false }
+        guard !state.isChecking else { return }
+        state.isChecking = true
+        defer { state.isChecking = false }
 
-        let currentConfig = config
+        let currentConfig = state.config
         let currentReader = reader
         let currentLogger = logger
         let currentProcessMonitor = processMonitor
@@ -177,9 +119,9 @@ final class SSDMonitorController {
                 return (snapshot, evaluation, writeReport)
             }.value
 
-            latestSnapshot = outcome.0
-            latestEvaluation = outcome.1
-            writeReport = outcome.2
+            state.latestSnapshot = outcome.0
+            state.latestEvaluation = outcome.1
+            state.writeReport = outcome.2
 
             // Send alerts before logging: a failing drive is exactly when log
             // writes are likely to fail too, and that must never suppress them.
@@ -190,7 +132,7 @@ final class SSDMonitorController {
                 }
             }
             lastEntry = entry
-            lastError = await Task.detached(priority: .utility) { [entry] () -> String? in
+            state.lastError = await Task.detached(priority: .utility) { [entry] () -> String? in
                 do {
                     _ = try currentLogger.append(entry, maxLogBytes: currentConfig.maxLogSizeBytes)
                     return nil
@@ -198,16 +140,16 @@ final class SSDMonitorController {
                     return error.localizedDescription
                 }
             }.value
-            logMetadata = logger.metadata()
+            state.logMetadata = logger.metadata()
         } catch {
-            lastError = error.localizedDescription
+            state.lastError = error.localizedDescription
         }
     }
 
     func updateConfig(_ newConfig: MonitorConfig) {
         let normalized = newConfig.clamped()
-        let intervalChanged = normalized.pollIntervalSeconds != config.pollIntervalSeconds
-        config = normalized
+        let intervalChanged = normalized.pollIntervalSeconds != state.config.pollIntervalSeconds
+        state.config = normalized
         configStore.save(normalized)
         if intervalChanged && didStart {
             scheduleTimer()
@@ -215,7 +157,7 @@ final class SSDMonitorController {
     }
 
     func refreshStatusMetadata() {
-        logMetadata = logger.metadata()
+        state.logMetadata = logger.metadata()
         refreshLaunchAtLogin()
         Task {
             await refreshNotificationState()
@@ -223,7 +165,7 @@ final class SSDMonitorController {
     }
 
     func refreshNotificationState() async {
-        notificationState = await notifier.permissionState()
+        state.notificationState = await notifier.permissionState()
     }
 
     func requestNotificationPermission() async {
@@ -234,15 +176,15 @@ final class SSDMonitorController {
     func sendTestNotification() async {
         do {
             try await notifier.sendTestNotification()
-            statusBannerMessage = "Test notification sent."
+            state.statusBannerMessage = "Test notification sent."
             await refreshNotificationState()
         } catch {
-            statusBannerMessage = error.localizedDescription
+            state.statusBannerMessage = error.localizedDescription
         }
     }
 
     func clearStatusBanner() {
-        statusBannerMessage = nil
+        state.statusBannerMessage = nil
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
@@ -253,45 +195,29 @@ final class SSDMonitorController {
                 try SMAppService.mainApp.unregister()
             }
             refreshLaunchAtLogin()
-            statusBannerMessage = nil
+            state.statusBannerMessage = nil
         } catch {
             refreshLaunchAtLogin()
             // Settings explains a missing approval next to the toggle.
-            statusBannerMessage = launchAtLoginNeedsApproval
+            state.statusBannerMessage = state.launchAtLoginNeedsApproval
                 ? nil
                 : "Launch at Login failed: \(error.localizedDescription)"
         }
     }
 
-    func openLoginItemsSettings() {
-        SMAppService.openSystemSettingsLoginItems()
-    }
-
     private func refreshLaunchAtLogin() {
         let status = SMAppService.mainApp.status
-        launchAtLoginEnabled = status == .enabled
-        launchAtLoginNeedsApproval = status == .requiresApproval
-    }
-
-    func revealLogInFinder() {
-        let fm = FileManager.default
-        if fm.fileExists(atPath: logger.logFileURL.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([logger.logFileURL])
-        } else if fm.fileExists(atPath: logger.directoryURL.path) {
-            NSWorkspace.shared.open(logger.directoryURL)
-        } else {
-            try? logger.ensureExcludedDirectory()
-            NSWorkspace.shared.open(logger.directoryURL)
-        }
+        state.launchAtLoginEnabled = status == .enabled
+        state.launchAtLoginNeedsApproval = status == .requiresApproval
     }
 
     private func handleSystemWake() async {
-        let lastTS = latestEvaluation?.entry.timestamp ?? logger.readLastEntry()?.timestamp
+        let lastTS = state.latestEvaluation?.entry.timestamp ?? logger.readLastEntry()?.timestamp
         guard let lastTS else {
             await checkNow()
             return
         }
-        if (nowProvider() - lastTS) >= config.pollIntervalSeconds {
+        if (nowProvider() - lastTS) >= state.config.pollIntervalSeconds {
             await checkNow()
         }
     }
@@ -314,8 +240,8 @@ final class SSDMonitorController {
         timer?.cancel()
         timer = nil
 
-        // `config` is always clamped, so the interval is within its limits.
-        let interval = config.pollIntervalSeconds
+        // `state.config` is always clamped, so the interval is within its limits.
+        let interval = state.config.pollIntervalSeconds
         let leeway = Self.checkLeewaySeconds
         let leewaySeconds = min(max(Int(interval * Self.checkLeewayFraction), leeway.lowerBound), leeway.upperBound)
 

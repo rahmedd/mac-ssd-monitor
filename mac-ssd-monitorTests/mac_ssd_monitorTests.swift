@@ -3,6 +3,7 @@
 //  mac-ssd-monitorTests
 //
 
+import CoreGraphics
 import Darwin
 import Foundation
 import Testing
@@ -290,9 +291,9 @@ struct mac_ssd_monitorTests {
 
         await controller.checkNow()
         #expect(notifier.sentAlerts.map(\.kind) == [.criticalWarning])
-        #expect(controller.lastError != nil)
-        #expect(controller.latestSnapshot != nil)
-        #expect(controller.activeHealthIssue != nil)
+        #expect(controller.state.lastError != nil)
+        #expect(controller.state.latestSnapshot != nil)
+        #expect(controller.state.activeHealthIssue != nil)
     }
 
     @Test func counterResetDriveChangeAndClockSkewRebaselineCleanly() {
@@ -554,7 +555,7 @@ struct mac_ssd_monitorTests {
 
         // Baseline poll -> no alerts, zero UserDefaults writes
         await controller.checkNow()
-        #expect(controller.latestEvaluation?.status == .baseline)
+        #expect(controller.state.latestEvaluation?.status == .baseline)
         #expect(notifier.sentAlerts.isEmpty)
         #expect(defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix("poll") || $0.hasPrefix("write") }.isEmpty)
 
@@ -563,7 +564,7 @@ struct mac_ssd_monitorTests {
         reader.nextSnapshot = makeSnapshot(timestamp: clock.now, unitsWritten: units(forGB: 110))
         await controller.checkNow()
 
-        #expect(controller.latestEvaluation?.status == .normal)
+        #expect(controller.state.latestEvaluation?.status == .normal)
         #expect(notifier.sentAlerts.map(\.kind) == [.writeRate])
         #expect(defaults.object(forKey: "pollIntervalSeconds") == nil)
         #expect(defaults.object(forKey: "writeRateThresholdGBPerHour") == nil)
@@ -646,7 +647,7 @@ struct mac_ssd_monitorTests {
 
         let body = try #require(notifier.sentAlerts.first { $0.kind == .writeRate }?.body)
         #expect(body.contains("Top writers: Busy 8 GB, System & other 2 GB."))
-        #expect(controller.writeReport?.interval?.writers.first?.name == "Busy")
+        #expect(controller.state.writeReport?.interval?.writers.first?.name == "Busy")
     }
 
     /// Existing logs depend on this exact layout. If this fails, the log format
@@ -744,7 +745,7 @@ struct mac_ssd_monitorTests {
         await harness.check(then: 30)
         await harness.check(writing: 8, then: 30)
         #expect(harness.notifier.sentAlerts.isEmpty)
-        #expect(harness.controller.latestEvaluation?.rateSuppressedForShortInterval == true)
+        #expect(harness.controller.state.latestEvaluation?.rateSuppressedForShortInterval == true)
         await harness.check(writing: 8, then: 30)
         #expect(harness.notifier.sentAlerts.map(\.kind) == [.writeRate])
         #expect(harness.notifier.sentAlerts.first?.body.hasPrefix("960.0 GB/hr over 1m 0s") == true)
@@ -763,9 +764,9 @@ struct mac_ssd_monitorTests {
 
         for _ in 0..<4 { await harness.check(writing: 1, warning: 0x04) }
         #expect(harness.notifier.sentAlerts.map(\.kind) == [.criticalWarning])
-        #expect(harness.controller.lastError != nil)
+        #expect(harness.controller.state.lastError != nil)
         // The rate covers one interval, not the time since the last logged entry.
-        #expect(harness.controller.latestEvaluation?.entry.elapsedSeconds == 300)
+        #expect(harness.controller.state.latestEvaluation?.entry.elapsedSeconds == 300)
     }
 
     @Test @MainActor func undeliveredAlertIsRetriedOnTheNextCheck() async throws {
@@ -791,18 +792,18 @@ struct mac_ssd_monitorTests {
         let harness = Harness(directory: dir)
 
         await harness.check()
-        #expect(!harness.controller.hasActiveAlertOrError)
+        #expect(!harness.controller.state.hasActiveAlertOrError)
         await harness.check(writing: 10)
         await harness.check(writing: 10)
         #expect(harness.notifier.sentAlerts.count == 1)
-        #expect(harness.controller.latestEvaluation?.alerts.isEmpty == true)
-        #expect(harness.controller.activeWriteIssue == "Write Rate Above Threshold")
-        #expect(harness.controller.hasActiveAlertOrError)
+        #expect(harness.controller.state.latestEvaluation?.alerts.isEmpty == true)
+        #expect(harness.controller.state.activeWriteIssue == "Write Rate Above Threshold")
+        #expect(harness.controller.state.hasActiveAlertOrError)
 
         // 24-hour total over the limit, with the rate back to normal.
         await harness.check(writing: 140, then: 3600)
         await harness.check(writing: 1)
-        #expect(harness.controller.activeWriteIssue == "24-Hour Writes Above Threshold")
+        #expect(harness.controller.state.activeWriteIssue == "24-Hour Writes Above Threshold")
     }
 
     @Test @MainActor func mediaErrorsDoNotPostponeCriticalWarningReminders() async throws {
@@ -844,7 +845,7 @@ struct mac_ssd_monitorTests {
             for _ in 0..<3 { await harness.check() }
             harness.clock.now -= offset
             await harness.check()
-            let daily = try #require(harness.controller.latestEvaluation?.dailyWrites)
+            let daily = try #require(harness.controller.state.latestEvaluation?.dailyWrites)
             #expect(abs(daily.gigabytes - 143) < 0.01)
             #expect(daily.coveredSeconds > 12 * 3600 - 1 && daily.coveredSeconds < 13 * 3600)
         }
@@ -853,6 +854,81 @@ struct mac_ssd_monitorTests {
         harness.notifier.sentAlerts = []
         for _ in 0..<8 { await harness.check(writing: 1) }
         #expect(harness.notifier.sentAlerts.map(\.kind) == [.dailyWrites])
+    }
+
+    @Test @MainActor func panelReceivesTheFullState() async throws {
+        let snapshot = makeSnapshot(timestamp: 1_000, unitsWritten: .max, mediaErrors: 2)
+        let evaluation = MonitorEvaluator.evaluate(snapshot: snapshot, previous: nil, config: .default)
+        #expect(!evaluation.alerts.isEmpty)
+        let state = MonitorState(
+            config: .default,
+            latestSnapshot: snapshot,
+            latestEvaluation: evaluation,
+            writeReport: WriteReport(
+                interval: nil,
+                session: WriteBreakdown(bytesByApp: ["Line\nbreak": 5], diskBytes: 9)
+            ),
+            lastError: "Failed",
+            logMetadata: LogStorageMetadata(fileSizeBytes: 1, isExcludedFromBackup: true, isSpotlightExcluded: true),
+            notificationState: .authorized,
+            launchAtLoginEnabled: true,
+            launchAtLoginNeedsApproval: false,
+            isChecking: false,
+            statusBannerMessage: nil
+        )
+        let sent: [MonitorMessage] = [.state(state), .showPanel(below: CGRect(x: 1, y: 2, width: 3, height: 4)), .closePanel]
+
+        let toPanel = Pipe()
+        let fromPanel = Pipe()
+        let (received, continuation) = AsyncStream.makeStream(of: MonitorMessage.self)
+        let monitor = MessageChannel<PanelMessage, MonitorMessage>(
+            input: fromPanel.fileHandleForReading, output: toPanel.fileHandleForWriting,
+            onMessage: { _ in }, onClose: {}
+        )
+        let panel = MessageChannel<MonitorMessage, PanelMessage>(
+            input: toPanel.fileHandleForReading, output: fromPanel.fileHandleForWriting,
+            onMessage: { continuation.yield($0) }, onClose: { continuation.finish() }
+        )
+        sent.forEach(monitor.send)
+        try toPanel.fileHandleForWriting.close()
+
+        var messages: [MonitorMessage] = []
+        for await message in received { messages.append(message) }
+        #expect(messages == sent)
+        panel.close()
+        monitor.close()
+    }
+
+    @Test @MainActor func unreadableMessageClosesTheChannelOnce() async throws {
+        let incoming = Pipe()
+        let (events, continuation) = AsyncStream.makeStream(of: String.self)
+        let channel = MessageChannel<PanelMessage, MonitorMessage>(
+            input: incoming.fileHandleForReading, output: Pipe().fileHandleForWriting,
+            onMessage: { _ in continuation.yield("message") }, onClose: { continuation.yield("closed") }
+        )
+        try incoming.fileHandleForWriting.write(contentsOf: Data("""
+            {"checkNow":{}}
+            {"fromAnotherVersion":{}}
+            {"checkNow":{}}
+
+            """.utf8))
+        try incoming.fileHandleForWriting.close()
+
+        var iterator = events.makeAsyncIterator()
+        #expect(await iterator.next() == "message")
+        #expect(await iterator.next() == "closed")
+        // Neither the message after the bad one nor the end of input counts.
+        try await Task.sleep(for: .milliseconds(100))
+        continuation.finish()
+        #expect(await iterator.next() == nil)
+        channel.close()
+    }
+
+    @Test func lineBufferJoinsPartialLines() {
+        let buffer = LineBuffer()
+        #expect(buffer.append(Data("on".utf8)).isEmpty)
+        #expect(buffer.append(Data("e\ntwo\nthr".utf8)) == [Data("one".utf8), Data("two".utf8)])
+        #expect(buffer.append(Data("ee\n".utf8)) == [Data("three".utf8)])
     }
 
     @Test func appendAfterTornLineKeepsTheNewEntry() throws {

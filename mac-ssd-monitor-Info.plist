@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged with the keys Xcode generates from the build settings. -->
+<plist version="1.0">
+<dict>
+	<key>LSEnvironment</key>
+	<dict>
+		<!-- Makes malloc favor low memory use over speed. Saves about 4 MB. -->
+		<key>MallocSpaceEfficient</key>
+		<string>1</string>
+	</dict>
+</dict>
+</plist>

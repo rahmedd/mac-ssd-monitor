@@ -6,7 +6,7 @@
 import Foundation
 
 /// Total written over the 24 hours before a reading.
-nonisolated struct DailyWrites: Equatable, Sendable {
+nonisolated struct DailyWrites: Codable, Equatable, Sendable {
     static let windowSeconds = TimeUnits.day
 
     let gigabytes: Double

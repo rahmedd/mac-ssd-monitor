@@ -5,13 +5,13 @@
 
 import AppKit
 import Foundation
+import ServiceManagement
 import SwiftUI
 
 struct SettingsView: View {
-    static let windowID = "settings"
     private static let fieldWidth: CGFloat = 90
 
-    @Bindable var controller: SSDMonitorController
+    let model: PanelModel
 
     @State private var draft: MonitorConfig
     @FocusState private var focusedField: Field?
@@ -20,9 +20,9 @@ struct SettingsView: View {
         case writeRate, dailyWrites, minRateInterval, mediaErrors, cooldown, pollInterval, maxLogSize
     }
 
-    init(controller: SSDMonitorController) {
-        self.controller = controller
-        _draft = State(initialValue: controller.config)
+    init(model: PanelModel) {
+        self.model = model
+        _draft = State(initialValue: model.state.config)
     }
 
     /// Shows the default when a field is cleared.
@@ -35,7 +35,7 @@ struct SettingsView: View {
     }
 
     private var hasUnsavedChanges: Bool {
-        effectiveDraft != controller.config
+        effectiveDraft != model.state.config
     }
 
     var body: some View {
@@ -100,14 +100,14 @@ struct SettingsView: View {
                 Toggle(
                     "Launch at Login",
                     isOn: Binding(
-                        get: { controller.launchAtLoginEnabled },
-                        set: { controller.setLaunchAtLogin($0) }
+                        get: { model.state.launchAtLoginEnabled },
+                        set: { model.setLaunchAtLogin($0) }
                     )
                 )
-                if controller.launchAtLoginNeedsApproval {
+                if model.state.launchAtLoginNeedsApproval {
                     LabeledContent {
                         Button("Open Login Items…") {
-                            controller.openLoginItemsSettings()
+                            SMAppService.openSystemSettingsLoginItems()
                         }
                     } label: {
                         Text("macOS needs your approval. Allow mac-ssd-monitor under Login Items in System Settings.")
@@ -119,24 +119,24 @@ struct SettingsView: View {
 
             Section("Notifications") {
                 LabeledContent("Status") {
-                    Text(controller.notificationState.displayLabel)
-                        .foregroundStyle(controller.notificationState == .denied ? .red : .secondary)
+                    Text(model.state.notificationState.displayLabel)
+                        .foregroundStyle(model.state.notificationState == .denied ? .red : .secondary)
                 }
                 HStack {
-                    if controller.notificationState == .denied {
+                    if model.state.notificationState == .denied {
                         Button("Open System Settings") {
                             UNNotificationSender.openSystemNotificationSettings()
                         }
-                    } else if controller.notificationState != .authorized && controller.notificationState != .provisional {
+                    } else if model.state.notificationState != .authorized && model.state.notificationState != .provisional {
                         Button("Enable Notifications") {
-                            Task { await controller.requestNotificationPermission() }
+                            model.requestNotificationPermission()
                         }
                     }
                     Button("Send Test Notification") {
-                        Task { await controller.sendTestNotification() }
+                        model.sendTestNotification()
                     }
                 }
-                if let banner = controller.statusBannerMessage {
+                if let banner = model.state.statusBannerMessage {
                     Text(banner)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -145,7 +145,7 @@ struct SettingsView: View {
 
             Section("Log Storage") {
                 LabeledContent("Path") {
-                    Text(controller.logger.logFileURL.path)
+                    Text(model.logger.logFileURL.path)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -153,7 +153,7 @@ struct SettingsView: View {
                         .textSelection(.enabled)
                 }
                 LabeledContent("Current size") {
-                    Text(ByteCountFormatter.string(fromByteCount: controller.logMetadata.fileSizeBytes, countStyle: .file))
+                    Text(ByteCountFormatter.string(fromByteCount: model.state.logMetadata.fileSizeBytes, countStyle: .file))
                         .monospacedDigit()
                 }
                 LabeledContent("Spotlight / Time Machine") {
@@ -162,7 +162,7 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 Button("Reveal Log in Finder") {
-                    controller.revealLogInFinder()
+                    model.revealLogInFinder()
                 }
             }
 
@@ -191,25 +191,25 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 480, height: 590)
         .onAppear {
-            draft = controller.config
-            controller.clearStatusBanner()
-            controller.refreshStatusMetadata()
+            draft = model.state.config
+            model.clearStatusBanner()
+            model.refreshStatus()
         }
         // Pick up changes made in System Settings, such as a login item approval.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            controller.refreshStatusMetadata()
+            model.refreshStatus()
         }
     }
 
     private func saveDraft() {
         let normalized = effectiveDraft
-        controller.updateConfig(normalized)
+        model.updateConfig(normalized)
         draft = normalized
     }
 
     private var exclusionStatusText: String {
-        let spotlight = controller.logMetadata.isSpotlightExcluded ? "Spotlight excluded (.noindex)" : "Spotlight default"
-        let backup = controller.logMetadata.isExcludedFromBackup ? "Time Machine excluded" : "Not excluded yet"
+        let spotlight = model.state.logMetadata.isSpotlightExcluded ? "Spotlight excluded (.noindex)" : "Spotlight default"
+        let backup = model.state.logMetadata.isExcludedFromBackup ? "Time Machine excluded" : "Not excluded yet"
         return "\(spotlight) · \(backup)"
     }
 }

@@ -11,7 +11,7 @@ nonisolated struct AppendResult: Equatable, Sendable {
     let logSizeBytes: Int64
 }
 
-nonisolated struct LogStorageMetadata: Equatable, Sendable {
+nonisolated struct LogStorageMetadata: Codable, Equatable, Sendable {
     let fileSizeBytes: Int64
     let isExcludedFromBackup: Bool
     let isSpotlightExcluded: Bool
